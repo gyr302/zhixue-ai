@@ -1,0 +1,66 @@
+# 环境与密钥
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+.npmrc.local
+*.pem
+*.key
+*.p12
+
+# 运行时数据（SQLite、向量库、缓存等）
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.bak
+chroma/
+chroma_db/
+.cache/
+jieba.cache
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv-zhixue/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# 编辑器 / IDE
+.vscode/
+.idea/
+
+# 日志与临时文件
+*.log
+*.log.*
+logs/
+*.tmp
+.acl-recovery/
+pip-*/
+models/
+backup*/
+
+# Mobile / Android build artifacts
+node_modules/
+dist/
+mobile/android/.gradle/
+mobile/android/app/build/
+mobile/android/build/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# 个人学习资料：默认不纳入版本管理，避免误提交个人笔记/课件
+# 如需版本管理自己的笔记，可删除下面这一行
+vault/
+*.pdf
+*.docx
+*.pptx
