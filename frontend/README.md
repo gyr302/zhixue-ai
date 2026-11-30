@@ -17,4 +17,8 @@ To test the production build, run `npm.cmd run build` and `npm.cmd run preview`.
 
 Select **GitHub Actions** as the source in **Settings → Pages**. The workflow builds and deploys on pushes to `main` and can also be run manually from that branch.
 
-The app runs in demo mode by default. To connect a separately hosted HTTPS backend, set the repository Actions variable `VITE_ZHIXUE_API_BASE_URL` to its public base URL and allow the Pages origin in the backend's CORS configuration. The frontend puts this URL into the public bundle. Keep model credentials in the backend environment.
+PDF.js extracts each PDF page in the browser. Click an uploaded PDF to browse its pages; uploading the same filename again replaces it for the current subject. Uploaded files and extracted pages stay in the current page session. Scanned pages require a text layer from OCR before they can be searched.
+
+Use **API 设置** to save an OpenAI-compatible base URL, API key, and model in this browser. When you send a question, the app sends the question and selected excerpts for the current subject to that endpoint. The endpoint must allow browser requests from the Pages origin, including the Authorization header. The demo can be used without an API key.
+
+For a separately hosted Zhixue backend, set the repository Actions variable `VITE_ZHIXUE_API_BASE_URL` to its public HTTPS URL, and allow the Pages origin in its CORS configuration. Browser API settings take precedence. Keep deployment credentials out of Vite variables.
