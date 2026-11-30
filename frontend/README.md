@@ -19,6 +19,8 @@ Select **GitHub Actions** as the source in **Settings → Pages**. The workflow 
 
 PDF.js extracts each PDF page in the browser. Click an uploaded PDF to browse its pages; uploading the same filename again replaces it for the current subject. Uploaded files and extracted pages stay in the current page session. Scanned pages require a text layer from OCR before they can be searched.
 
+Use the new conversation button to start a blank chat in the current subject. The first message names the conversation. Chat history, quiz answers, and citation excerpts are saved in this browser. Conversation history also lets you switch subjects or delete a chat.
+
 Use **API 设置** to save an OpenAI-compatible base URL, API key, and model in this browser. When you send a question, the app sends the question and selected excerpts for the current subject to that endpoint. The endpoint must allow browser requests from the Pages origin, including the Authorization header. The demo can be used without an API key.
 
 For a separately hosted Zhixue backend, set the repository Actions variable `VITE_ZHIXUE_API_BASE_URL` to its public HTTPS URL, and allow the Pages origin in its CORS configuration. Browser API settings take precedence. Keep deployment credentials out of Vite variables.

@@ -3,8 +3,9 @@ import Markdown from 'react-markdown';
 import {
   ArrowUpRight, BookOpen, Bookmark, Check, ChevronDown, ChevronRight, CircleCheck,
   Clock3, ExternalLink, FileText, Layers, Lightbulb, Menu, MessageCircle,
-  MoreHorizontal, Paperclip, PenLine, Plus, Send, Settings, Sparkles, SquarePen, UserRound, X,
+  MoreHorizontal, Paperclip, PenLine, Plus, Send, Settings, Sparkles, SquarePen, Trash2, UserRound, X,
 } from 'lucide-react';
+import { appendConversationMessages, makeConversation, makeId, newestConversations, readConversations, writeConversations } from './frontend/src/conversations.js';
 import { demoAnswer } from './frontend/src/demo-study.js';
 import {
   chapterNumber, fileNameKey, findLocalReferences, pageReference, readApiSettings, requestLocalStudy,
@@ -61,6 +62,18 @@ const subjects = [
 const iconButton = 'inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-blue-50 hover:text-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500';
 const outlineButton = 'inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-blue-400 hover:bg-blue-50/60 hover:text-blue-700';
 const uploadButton = 'inline-flex items-center justify-center gap-2 rounded-xl bg-[#DCE8FF] px-4 py-3 text-sm font-semibold text-[#2563EB] transition hover:bg-[#D0E0FF]';
+const historyTime = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+const newTitle = '新对话';
+
+function distinctFiles(newestFirst) {
+  const seen = new Set();
+  return newestFirst.filter((file) => {
+    const key = fileNameKey(file.name);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 async function ragRequest(endpoint, path, options) {
   let response;
@@ -188,13 +201,10 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const live = !localApi && Boolean(apiBaseUrl?.trim());
   const demo = !live && !localApi;
   const endpoint = apiBaseUrl?.trim().replace(/\/+$/, '') ?? '';
-  const [subjectId, setSubjectId] = useState(subjects[0].id);
+  const [conversations, setConversations] = useState(() => readConversations(subjects, demo));
+  const [historyError, setHistoryError] = useState(false);
   const [view, setView] = useState('chat');
-  const [citation, setCitation] = useState(0);
   const [uploads, setUploads] = useState({});
-  const [threads, setThreads] = useState({});
-  const [answers, setAnswers] = useState({});
-  const [marked, setMarked] = useState({});
   const [notes, setNotes] = useState({});
   const [draft, setDraft] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
@@ -209,8 +219,8 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const [reloadDocuments, setReloadDocuments] = useState(0);
   const [uploadStates, setUploadStates] = useState({});
   const [pending, setPending] = useState({});
-  const [selections, setSelections] = useState({});
   const fileInput = useRef(null);
+  const messageInput = useRef(null);
   const scrollArea = useRef(null);
   const dialog = useRef(null);
   const objectUrls = useRef(new Set());
@@ -221,16 +231,17 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const scrollOnUpdate = useRef(null);
   const requests = useRef(new Set());
 
+  const conversation = conversations.items.find((item) => item.id === conversations.activeId);
+  const { id: conversationId, subjectId, messages: thread, selection, answers, marked } = conversation;
   const subject = subjects.find((item) => item.id === subjectId);
-  const localFiles = uploads[subjectId] ?? [];
-  const files = live ? documents[subjectId] ?? [] : [
+  const showSample = conversation.sample;
+  const localFiles = distinctFiles([...(uploads[subjectId] ?? [])].reverse()).reverse();
+  const files = live ? distinctFiles(documents[subjectId] ?? []) : [
     ...(demo ? subject.files.filter((file) => !localFiles.some((item) => fileNameKey(item.name) === fileNameKey(file.name))) : []),
     ...localFiles,
   ];
-  const thread = threads[subjectId] ?? [];
   const sourceFile = subject.files[0];
   const latestAnswer = thread.findLast((message) => message.references);
-  const selection = selections[subjectId];
   const referenceMessage = selection?.initial ? null
     : selection?.messageId ? thread.find((message) => message.id === selection.messageId) : latestAnswer;
   const openedDocument = !live && localFiles.find((file) => fileNameKey(file.name) === selection?.documentKey);
@@ -239,23 +250,32 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     ...item, refId: index + 1, name: sourceFile.name, badge: sourceFile.badge,
   }));
   const references = openedPage ? [{ ...pageReference(openedDocument, openedPage), refId: 1 }]
-    : referenceMessage?.references ?? (demo ? demoReferences : []);
-  const chosenSource = references.find((item) => item.refId === (referenceMessage ? selection?.refId : citation + 1)) ?? references[0];
+    : referenceMessage?.references ?? (showSample || selection?.initial ? demoReferences : []);
+  const citation = selection?.initial ? selection.refId - 1 : 0;
+  const chosenSource = references.find((item) => item.refId === selection?.refId) ?? references[0];
   const source = chosenSource?.documentId && !localFiles.some((file) => file.id === chosenSource.documentId)
     ? { ...chosenSource, url: null } : chosenSource;
-  const demoTitle = thread.findLast((message) => message.demoTitle)?.demoTitle ?? subject.chapter;
   const uploadState = uploadStates[subjectId];
   const initialQuiz = subject.quizzes[0];
-  const quizKey = `${subjectId}-initial`;
+  const quizKey = 'initial';
 
   useEffect(() => {
-    if (scrollOnUpdate.current !== subjectId || view !== 'chat' || !scrollArea.current) return;
+    try {
+      writeConversations(conversations);
+      setHistoryError(false);
+    } catch {
+      setHistoryError(true);
+    }
+  }, [conversations]);
+
+  useEffect(() => {
+    if (scrollOnUpdate.current !== conversationId || view !== 'chat' || !scrollArea.current) return;
     scrollOnUpdate.current = null;
     scrollArea.current.scrollTo({
       top: scrollArea.current.scrollHeight,
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
     });
-  }, [subjectId, thread.length, view, pending[subjectId]]);
+  }, [conversationId, thread.length, view, pending[conversationId]]);
 
   useEffect(() => {
     if (!live) return;
@@ -295,15 +315,64 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  function switchSubject(id) {
-    if (id !== subjectId) {
-      setSubjectId(id);
-      setCitation(0);
-      setDraft('');
-      if (scrollArea.current) scrollArea.current.scrollTop = 0;
-    }
+  function resetConversationView() {
+    setDraft('');
     setView('chat');
     setNavigationOpen(false);
+    setMenuOpen(false);
+  }
+
+  function activateConversation(id) {
+    scrollOnUpdate.current = id;
+    setConversations((current) => ({ ...current, activeId: id }));
+    resetConversationView();
+    setModal(null);
+  }
+
+  function startConversation(id = subjectId) {
+    const next = makeConversation(id);
+    setConversations((current) => ({ items: [next, ...current.items], activeId: next.id }));
+    resetConversationView();
+    setModal(null);
+    requestAnimationFrame(() => messageInput.current?.focus());
+  }
+
+  function switchSubject(id) {
+    if (id === subjectId) {
+      chooseView('chat');
+      return;
+    }
+    const latest = newestConversations(conversations.items.filter((item) => item.subjectId === id))[0];
+    if (latest) activateConversation(latest.id);
+    else startConversation(id);
+  }
+
+  function deleteConversation(id) {
+    setConversations((current) => {
+      const items = current.items.filter((item) => item.id !== id);
+      if (id !== current.activeId) return { ...current, items };
+      const next = newestConversations(items.filter((item) => item.subjectId === subjectId))[0]
+        ?? newestConversations(items)[0];
+      if (next) return { items, activeId: next.id };
+      const blank = makeConversation(subjectId);
+      return { items: [blank], activeId: blank.id };
+    });
+    if (id === conversationId) resetConversationView();
+  }
+
+  function updateConversation(update) {
+    setConversations((current) => ({
+      ...current,
+      items: current.items.map((item) => item.id === conversationId ? update(item) : item),
+    }));
+  }
+
+  function selectReference(next) {
+    updateConversation((item) => ({ ...item, selection: next }));
+  }
+
+  function recordAnswer(id, answer) {
+    updateConversation((item) => ({ ...item, answers: { ...item.answers, [id]: answer } }));
   }
 
   function chooseView(nextView) {
@@ -312,21 +381,24 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   }
 
   function appendMessages(...messages) {
-    const batch = messages.map((message) => ({ ...message, id: ++nextId.current }));
-    scrollOnUpdate.current = subjectId;
-    setThreads((current) => ({
+    const batch = messages.map((message) => ({ ...message, id: makeId() }));
+    const now = Date.now();
+    scrollOnUpdate.current = conversationId;
+    setConversations((current) => ({
       ...current,
-      [subjectId]: [...(current[subjectId] ?? []), ...batch],
+      items: current.items.map((item) => item.id === conversationId
+        ? appendConversationMessages(item, batch, current.items.reduce((time, other) => Math.max(time, other.updatedAt + 1), now))
+        : item),
     }));
   }
 
   async function askQuestion(text, requireQuiz, showUser = true) {
-    if (requests.current.has(subjectId)) return;
+    if (requests.current.has(conversationId)) return;
     if (showUser) {
       appendMessages({ user: true, text });
       setDraft('');
     }
-    setSelections((current) => ({ ...current, [subjectId]: null }));
+    selectReference(null);
     if (demo) {
       appendMessages(demoAnswer(subject, text, thread, requireQuiz));
       return;
@@ -338,8 +410,8 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
       appendMessages({ text: '当前学科还没有可检索的 PDF 文本。请先上传带可选文字的 PDF。', references: [] });
       return;
     }
-    requests.current.add(subjectId);
-    setPending((current) => ({ ...current, [subjectId]: true }));
+    requests.current.add(conversationId);
+    setPending((current) => ({ ...current, [conversationId]: true }));
     try {
       if (localApi) {
         const context = searchText === text ? text : text + '，延续这个主题：' + searchText;
@@ -359,12 +431,12 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
           })),
         });
       }
-      setSelections((current) => ({ ...current, [subjectId]: null }));
+      selectReference(null);
     } catch (error) {
       appendMessages({ error: true, text: error.message });
     } finally {
-      requests.current.delete(subjectId);
-      setPending((current) => ({ ...current, [subjectId]: false }));
+      requests.current.delete(conversationId);
+      setPending(({ [conversationId]: _finished, ...other }) => other);
     }
   }
 
@@ -377,7 +449,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
 
   async function addFiles(list) {
     if (!list?.length) return;
-    const selected = Array.from(list);
+    const selected = distinctFiles(Array.from(list).reverse()).reverse();
     if (live) {
       setUploadStates((current) => ({
         ...current, [subjectId]: { pending: (current[subjectId]?.pending ?? 0) + selected.length, message: '' },
@@ -385,6 +457,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
       const errors = [];
       let indexed = 0;
       let partial = 0;
+      let replaced = false;
       for (const file of selected) {
         const body = new FormData();
         body.set('file', file);
@@ -393,6 +466,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
           const result = await ragRequest(endpoint, '/api/documents/upload', { method: 'POST', body });
           indexed += 1;
           if (result.status === 'partial') partial += 1;
+          if (files.some((item) => fileNameKey(item.name) === fileNameKey(file.name))) replaced = true;
         } catch (error) {
           errors.push(file.name + '：' + error.message);
         }
@@ -403,6 +477,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
         ...current, [subjectId]: { pending: current[subjectId].pending - selected.length, message, failed: errors.length > 0 },
       }));
       if (indexed) setReloadDocuments((current) => current + 1);
+      if (replaced) setToast({ text: '已更新同名文档' });
       return;
     }
     setUploadStates((current) => ({
@@ -427,24 +502,24 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
         if (uploadVersions.current.get(versionKey) !== version) continue;
         const url = URL.createObjectURL(file);
         objectUrls.current.add(url);
-        const document = { id: 'upload-' + version, name: file.name, badge, url, textPages, pages: textPages.length };
+        const document = { id: 'upload-' + makeId(), name: file.name, badge, url, textPages, pages: textPages.length };
         const existing = savedUploads.current[subjectId] ?? [];
-        const old = existing.find((item) => fileNameKey(item.name) === key);
-        if (old) {
+        const matches = existing.filter((item) => fileNameKey(item.name) === key);
+        for (const old of matches) {
           objectUrls.current.delete(old.url);
           URL.revokeObjectURL(old.url);
         }
-        const documents = old ? existing.map((item) => item === old ? document : item) : [...existing, document];
+        const documents = matches.length
+          ? existing.filter((item) => item === matches[0] || fileNameKey(item.name) !== key).map((item) => item === matches[0] ? document : item)
+          : [...existing, document];
         savedUploads.current[subjectId] = documents;
         setUploads((current) => ({ ...current, [subjectId]: documents }));
-        if (old || (demo && subject.files.some((item) => fileNameKey(item.name) === key))) replaced += 1;
+        if (matches.length || (demo && subject.files.some((item) => fileNameKey(item.name) === key))) replaced += 1;
         else added += 1;
         const firstTextPage = textPages.find((page) => page.content);
         if (textPages.length) {
           if (!firstTextPage) emptyPdfs += 1;
-          setSelections((current) => ({
-            ...current, [subjectId]: { documentKey: key, page: firstTextPage?.page ?? 1 },
-          }));
+          selectReference({ documentKey: key, page: firstTextPage?.page ?? 1 });
         }
       } catch (error) {
         errors.push(file.name + '：' + error.message + '（文件未更新）');
@@ -465,15 +540,14 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   }
 
   function selectCitation(index, fromChat = false) {
-    setCitation(index);
-    setSelections((current) => ({ ...current, [subjectId]: { initial: true } }));
+    selectReference({ initial: true, refId: index + 1 });
     if (fromChat && !window.matchMedia('(min-width: 1280px)').matches) {
       setModal({ kind: 'references' });
     }
   }
 
   function selectLiveReference(messageId, refId, fromChat = false) {
-    setSelections((current) => ({ ...current, [subjectId]: { messageId, refId } }));
+    selectReference({ messageId, refId });
     if (fromChat && !window.matchMedia('(min-width: 1280px)').matches) {
       setModal({ kind: 'references' });
     }
@@ -481,9 +555,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
 
   function showFile(file) {
     if (file.textPages?.length) {
-      setSelections((current) => ({
-        ...current, [subjectId]: { documentKey: fileNameKey(file.name), page: file.textPages.find((page) => page.content)?.page ?? 1 },
-      }));
+      selectReference({ documentKey: fileNameKey(file.name), page: file.textPages.find((page) => page.content)?.page ?? 1 });
       if (!window.matchMedia('(min-width: 1280px)').matches) setModal({ kind: 'references' });
     } else if (demo && file.id === sourceFile.id) {
       selectCitation(0);
@@ -517,8 +589,8 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   }
 
   function markQuestion() {
-    if (marked[quizKey]) return;
-    setMarked((current) => ({ ...current, [quizKey]: true }));
+    if (marked) return;
+    updateConversation((item) => ({ ...item, marked: true }));
     appendMessages({ text: `这道题已标记为错题。复习提示：${initialQuiz.explanation}` });
   }
 
@@ -541,7 +613,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
             <select aria-label="原文页码" value={openedPage.page}
               onChange={(event) => {
                 const page = Number(event.target.value);
-                setSelections((current) => ({ ...current, [subjectId]: { documentKey: fileNameKey(openedDocument.name), page } }));
+                selectReference({ documentKey: fileNameKey(openedDocument.name), page });
               }}
               className="ml-auto rounded-lg border border-blue-100 bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700">
               {openedDocument.textPages.map((page) => <option key={page.page} value={page.page}>第{page.page}页</option>)}
@@ -578,7 +650,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                 <ExternalLink aria-hidden="true" size={16} className="text-slate-500" /> {source.badge === 'pdf' ? '定位到原文' : '下载原文'}
               </a>
             ) : source.documentId ? (
-              <p className="text-xs text-slate-500">此片段来自更新前的文件。</p>
+              <p className="text-xs text-slate-500">原文件当前不可用，仍可查看保存的引用片段。</p>
             ) : (
               <button type="button" onClick={() => setModal({ kind: 'source' })} className={`${outlineButton} w-full`}>
                 <ExternalLink aria-hidden="true" size={16} className="text-slate-500" /> 定位到原文
@@ -676,13 +748,13 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                   <Clock3 aria-hidden="true" size={17} /> <span className="hidden min-[400px]:inline">对话历史</span><span className="sr-only min-[400px]:hidden">对话历史</span>
                 </button>
                 <ChevronRight aria-hidden="true" size={15} className="shrink-0 text-slate-400" />
-                <h2 className="truncate text-sm font-bold sm:text-base">{demo ? demoTitle : subject.chapter}</h2>
+                <h2 className="truncate text-sm font-bold sm:text-base">{conversation.title || newTitle}</h2>
               </>
             ) : <h2 className="truncate text-base font-bold">文档管理</h2>}
           </div>
           <div className="relative flex shrink-0 items-center gap-1 sm:gap-2">
             <button type="button" aria-label="原文参考" title="原文参考" className={`${iconButton} xl:hidden`} onClick={() => setModal({ kind: 'references' })}><BookOpen aria-hidden="true" size={19} /></button>
-            <button type="button" aria-label="编辑笔记" title="编辑笔记" className={iconButton} onClick={startNote}><SquarePen aria-hidden="true" size={19} /></button>
+            <button type="button" aria-label="新建对话" title="新建对话" className={iconButton} onClick={() => startConversation()}><SquarePen aria-hidden="true" size={19} /></button>
             <button type="button" aria-label="更多操作" title="更多操作" aria-expanded={menuOpen} className={iconButton} onClick={() => setMenuOpen(!menuOpen)} onKeyDown={(event) => {
               if (event.key === 'Escape') setMenuOpen(false);
             }}><MoreHorizontal aria-hidden="true" size={23} /></button>
@@ -702,11 +774,11 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
           <>
             <section ref={scrollArea} aria-label="对话消息" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <div className="mx-auto max-w-3xl px-4 pb-6 pt-7 sm:px-7 sm:pt-10 lg:px-8">
-                {!demo && !thread.length && <p className="rounded-2xl border border-blue-100 bg-white p-5 text-sm leading-6 text-slate-600">上传本学科的 {live ? 'PDF 或 Word' : 'PDF'} 资料后，即可向 AI 提问。</p>}
-                {(!demo) && <button type="button" onClick={addQuiz} disabled={pending[subjectId]} className={`${outlineButton} my-3 disabled:opacity-50`}>
+                {!showSample && !thread.length && <p className="rounded-2xl border border-blue-100 bg-white p-5 text-sm leading-6 text-slate-600">{demo ? '输入消息开始对话。' : '可上传本学科的 ' + (live ? 'PDF 或 Word' : 'PDF') + ' 资料，或对已上传的资料提问。'}</p>}
+                {!showSample && <button type="button" onClick={addQuiz} disabled={pending[conversationId]} className={`${outlineButton} my-3 disabled:opacity-50`}>
                   <Sparkles aria-hidden="true" size={16} /> 生成更多测试
                 </button>}
-                {demo && <>
+                {showSample && <>
                 <div className="flex items-start justify-end gap-2.5 sm:gap-3">
                   <p className="max-w-[86%] whitespace-pre-wrap break-words rounded-2xl rounded-tr-md bg-[#DCE8FF]/80 px-4 py-3 text-[15px] font-medium leading-7 text-[#253858] sm:px-5">{subject.prompt}</p>
                   <Avatar user />
@@ -728,13 +800,13 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                         ))}
                       </ol>
                       <div className="my-4 border-t border-[#E8EFF8] sm:my-5" />
-                      <Quiz quiz={initialQuiz} selected={answers[quizKey]} onSelect={(index) => setAnswers((current) => ({ ...current, [quizKey]: index }))} />
+                      <Quiz quiz={initialQuiz} selected={answers?.[quizKey]} onSelect={(index) => recordAnswer(quizKey, index)} />
                     </article>
                     <div aria-label="快捷指令" className="mt-4 flex flex-wrap gap-2 sm:mt-5">
                       {[
                         { label: '解答此题', icon: CircleCheck, action: () => appendMessages({ text: initialQuiz.explanation }) },
                         { label: '生成更多测试', icon: Sparkles, action: addQuiz },
-                        { label: marked[quizKey] ? '已标记错题' : '错题标记', icon: Bookmark, action: markQuestion, active: marked[quizKey] ?? false },
+                        { label: marked ? '已标记错题' : '错题标记', icon: Bookmark, action: markQuestion, active: marked ?? false },
                       ].map(({ label, icon: Icon, action, active }) => (
                         <button key={label} type="button" onClick={action} aria-pressed={active} disabled={active}
                           className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-semibold shadow-sm transition sm:gap-2 sm:px-3.5 sm:text-sm ${active ? 'border-blue-200 bg-blue-50 text-blue-700' : 'border-[#E3ECFA] bg-white/95 text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'}`}>
@@ -747,17 +819,17 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                 </>}
                 <div aria-live="polite" className="space-y-4">
                   {thread.map((message) => (
-                    <div key={message.id} className={`flex items-start gap-3 ${demo ? 'first:mt-5' : ''} ${message.user ? 'justify-end' : ''}`}>
+                    <div key={message.id} className={`flex items-start gap-3 ${showSample ? 'first:mt-5' : ''} ${message.user ? 'justify-end' : ''}`}>
                       {!message.user && <Avatar />}
                       <div className={`min-w-0 whitespace-pre-wrap break-words rounded-2xl text-[15px] leading-7 ${message.references ? 'w-full' : 'max-w-[86%]'} ${message.user ? 'rounded-tr-md bg-[#DCE8FF]/80 px-5 py-3 text-[#253858]' : 'rounded-tl-md border border-[#E8EFFB] bg-white px-5 py-4 text-slate-700 shadow-sm'}`}>
                         {message.references ? <RagAnswer message={message} onCitation={(id, refId) => selectLiveReference(id, refId, true)}
-                            selected={answers[message.id]} onSelect={(index) => setAnswers((current) => ({ ...current, [message.id]: index }))} />
+                            selected={answers?.[message.id]} onSelect={(index) => recordAnswer(message.id, index)} />
                             : message.error ? <span className="text-rose-700">{message.text}</span> : message.text}
                       </div>
                       {message.user && <Avatar user />}
                     </div>
                   ))}
-                  {pending[subjectId] && <p className="mt-4 text-sm text-slate-500">正在检索资料并生成回答…</p>}
+                  {pending[conversationId] && <p className="mt-4 text-sm text-slate-500">正在检索资料并生成回答…</p>}
                 </div>
               </div>
             </section>
@@ -781,10 +853,10 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
               }} className={`flex items-center gap-2 rounded-2xl border p-2 shadow-[0_4px_20px_rgba(37,99,235,0.08)] transition focus-within:border-blue-400 sm:gap-3 ${dragging ? 'border-blue-500 bg-blue-50' : 'border-[#C7DAFA] bg-white'}`}>
                 <button type="button" aria-label="添加附件" title="添加附件" onClick={() => fileInput.current.click()} className={iconButton}><Paperclip aria-hidden="true" size={20} /></button>
                 <span aria-hidden="true" className="h-5 w-px shrink-0 bg-[#E7EEF8]" />
-                <input aria-label="输入消息" maxLength={demo ? undefined : 4000} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+                <input ref={messageInput} aria-label="输入消息" maxLength={demo ? undefined : 4000} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
                   if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
                 }} placeholder="问 AI，或拖拽文件到这里..." className="min-w-0 flex-1 bg-transparent py-2 text-base text-slate-800 outline-none placeholder:text-slate-500" />
-                <button type="submit" aria-label="发送消息" title="发送消息" disabled={!draft.trim() || pending[subjectId]} className="grid size-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-[#4C91FA] to-[#2563EB] text-white shadow-[0_3px_8px_rgba(37,99,235,0.25)] transition enabled:hover:brightness-110 disabled:cursor-default">
+                <button type="submit" aria-label="发送消息" title="发送消息" disabled={!draft.trim() || pending[conversationId]} className="grid size-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-[#4C91FA] to-[#2563EB] text-white shadow-[0_3px_8px_rgba(37,99,235,0.25)] transition enabled:hover:brightness-110 disabled:cursor-default">
                   <Send aria-hidden="true" size={17} className="-translate-x-px translate-y-px" />
                 </button>
               </form>
@@ -852,16 +924,27 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
               ) : <p className="text-sm leading-6 text-slate-600">这是用于展示文件列表的示例资料。</p>
             )}
             {modal.kind === 'history' && (
-              <ul className="space-y-2">
-                {subjects.map((item) => (
-                  <li key={item.id}>
-                    <button type="button" onClick={() => { switchSubject(item.id); setModal(null); }} className="flex w-full items-center justify-between gap-3 rounded-xl border border-blue-100 p-3 text-left hover:bg-blue-50">
-                      <span><span className="block text-sm font-semibold">{item.chapter}</span><span className="mt-1 block text-xs text-slate-500">{item.name}</span></span>
-                      <ChevronRight aria-hidden="true" size={16} className="shrink-0 text-slate-400" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <div>
+                {historyError && <p role="alert" className="mb-3 text-sm text-rose-700">浏览器无法保存对话历史，刷新后可能丢失本次更新。</p>}
+                <ul className="space-y-2">
+                  {newestConversations(conversations.items).map((item) => (
+                    <li key={item.id} className="flex items-center gap-1 rounded-xl border border-blue-100 pr-2 transition hover:bg-blue-50">
+                      <button type="button" aria-current={item.id === conversationId ? 'true' : undefined} onClick={() => activateConversation(item.id)}
+                        className="min-w-0 flex-1 rounded-xl p-3 text-left">
+                        <span className="block truncate text-sm font-semibold">{item.title || newTitle}</span>
+                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                          <span>{subjects.find((entry) => entry.id === item.subjectId).name}</span>
+                          <time dateTime={new Date(item.updatedAt).toISOString()}>{historyTime.format(item.updatedAt)}</time>
+                        </span>
+                      </button>
+                      <button type="button" aria-label={'删除对话：' + (item.title || newTitle)} title="删除对话"
+                        className={`${iconButton} hover:bg-rose-50 hover:text-rose-700`} onClick={() => deleteConversation(item.id)}>
+                        <Trash2 aria-hidden="true" size={16} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
             {modal.kind === 'note' && (
               <form onSubmit={(event) => {
