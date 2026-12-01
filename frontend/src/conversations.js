@@ -13,24 +13,33 @@ export function makeConversation(subjectId, sampleTitle = '') {
   };
 }
 
-export function readConversations(subjects, includeSamples) {
-  const validSubjectIds = new Set(subjects.map((subject) => subject.id));
+export function readStoredConversations() {
   try {
-    const stored = JSON.parse(localStorage.getItem(storageKey));
-    if (Array.isArray(stored?.items)) {
-      const items = stored.items.filter((item) => typeof item?.id === 'string' && validSubjectIds.has(item.subjectId)
-        && typeof item.title === 'string' && Number.isFinite(item.updatedAt) && Array.isArray(item.messages));
-      if (items.length) {
-        return { items, activeId: items.find((item) => item.id === stored.activeId)?.id ?? newestConversations(items)[0].id };
-      }
-      includeSamples = false;
-    }
+    const state = JSON.parse(localStorage.getItem(storageKey));
+    return Array.isArray(state?.items) ? state : null;
   } catch {
-    // Invalid or unavailable storage leaves a fresh local conversation.
+    return null;
   }
-  const items = includeSamples
-    ? subjects.map((subject) => makeConversation(subject.id, subject.chapter))
-    : [makeConversation(subjects[0].id)];
+}
+
+export function readConversations(subjects, includeSamples, resolveSubjectId = (id) => id) {
+  const validSubjectIds = new Set(subjects.map((subject) => subject.id));
+  const stored = readStoredConversations();
+  if (stored) {
+    const items = stored.items
+      .filter((item) => typeof item?.id === 'string' && typeof item.title === 'string'
+        && Number.isFinite(item.updatedAt) && Array.isArray(item.messages))
+      .map((item) => ({ ...item, subjectId: resolveSubjectId(item.subjectId) }))
+      .filter((item) => validSubjectIds.has(item.subjectId));
+    if (items.length) {
+      return { items, activeId: items.find((item) => item.id === stored.activeId)?.id ?? newestConversations(items)[0].id };
+    }
+    includeSamples = false;
+  }
+  const samples = includeSamples
+    ? subjects.filter((subject) => subject.chapter).map((subject) => makeConversation(subject.id, subject.chapter))
+    : [];
+  const items = samples.length ? samples : [makeConversation(subjects[0].id)];
   return { items, activeId: items[0].id };
 }
 

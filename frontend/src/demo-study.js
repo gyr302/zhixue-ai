@@ -47,6 +47,9 @@ const extraTopics = {
 };
 
 export function demoAnswer(subject, question, thread, requireQuiz) {
+  if (!subject.chapter) {
+    return { text: '这个学科暂无演示资料。上传 PDF 并配置模型 API 后，就可以根据资料提问。', references: [] };
+  }
   const initial = chapterNumber(subject.chapter);
   const requested = chapterNumber(question);
   const lastChapter = thread.findLast((entry) => entry.demoChapter)?.demoChapter;

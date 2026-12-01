@@ -7,15 +7,17 @@ import {
 } from 'lucide-react';
 import { appendConversationMessages, makeConversation, makeId, newestConversations, readConversations, writeConversations } from './frontend/src/conversations.js';
 import { demoAnswer } from './frontend/src/demo-study.js';
+import { readSubjectCatalog, resolveSubjectId, updateSubjectName, writeSubjectCatalog } from './frontend/src/subjects.js';
 import {
   chapterNumber, fileNameKey, findLocalReferences, pageReference, readApiSettings, requestLocalStudy,
   saveApiSettings, splitRagQuiz,
 } from './frontend/src/local-study.js';
 
-const subjects = [
+const defaultSubjects = [
   {
     id: 'structures',
-    name: '数据结构与算法',
+    name: '数据结构',
+    backendName: '数据结构与算法',
     chapter: '第三章 栈和队列',
     prompt: '帮我总结【栈】的核心考点，并出一道测试题。',
     heading: '【栈 (Stack)】核心考点',
@@ -38,7 +40,8 @@ const subjects = [
   },
   {
     id: 'networks',
-    name: '计算机网络',
+    name: '计网',
+    backendName: '计算机网络',
     chapter: '第四章 运输层',
     prompt: '帮我总结【TCP】的核心考点，并出一道测试题。',
     heading: '【TCP】核心考点',
@@ -201,8 +204,18 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const live = !localApi && Boolean(apiBaseUrl?.trim());
   const demo = !live && !localApi;
   const endpoint = apiBaseUrl?.trim().replace(/\/+$/, '') ?? '';
-  const [conversations, setConversations] = useState(() => readConversations(subjects, demo));
+  const [subjectCatalog, setSubjectCatalog] = useState(() => readSubjectCatalog(defaultSubjects));
+  const subjects = subjectCatalog.map(({ id, name, backendName }) => ({
+    files: [], sources: [], quizzes: [],
+    ...defaultSubjects.find((item) => item.id === id), id, name, backendName: backendName || name,
+  }));
+  const [conversations, setConversations] = useState(() => readConversations(subjects, demo, (id) => resolveSubjectId(subjectCatalog, id)));
   const [historyError, setHistoryError] = useState(false);
+  const [historyScope, setHistoryScope] = useState('subject');
+  const [subjectMenuOpen, setSubjectMenuOpen] = useState(false);
+  const [subjectDraft, setSubjectDraft] = useState('');
+  const [subjectError, setSubjectError] = useState('');
+  const [subjectStorageError, setSubjectStorageError] = useState(false);
   const [view, setView] = useState('chat');
   const [uploads, setUploads] = useState({});
   const [notes, setNotes] = useState({});
@@ -219,6 +232,9 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const [reloadDocuments, setReloadDocuments] = useState(0);
   const [uploadStates, setUploadStates] = useState({});
   const [pending, setPending] = useState({});
+  const subjectPicker = useRef(null);
+  const subjectTrigger = useRef(null);
+  const deletedSubjects = useRef(new Set());
   const fileInput = useRef(null);
   const messageInput = useRef(null);
   const scrollArea = useRef(null);
@@ -234,7 +250,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const conversation = conversations.items.find((item) => item.id === conversations.activeId);
   const { id: conversationId, subjectId, messages: thread, selection, answers, marked } = conversation;
   const subject = subjects.find((item) => item.id === subjectId);
-  const showSample = conversation.sample;
+  const showSample = conversation.sample && Boolean(subject.chapter);
   const localFiles = distinctFiles([...(uploads[subjectId] ?? [])].reverse()).reverse();
   const files = live ? distinctFiles(documents[subjectId] ?? []) : [
     ...(demo ? subject.files.filter((file) => !localFiles.some((item) => fileNameKey(item.name) === fileNameKey(file.name))) : []),
@@ -247,7 +263,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const openedDocument = !live && localFiles.find((file) => fileNameKey(file.name) === selection?.documentKey);
   const openedPage = openedDocument?.textPages?.[selection.page - 1];
   const demoReferences = subject.sources.map((item, index) => ({
-    ...item, refId: index + 1, name: sourceFile.name, badge: sourceFile.badge,
+    ...item, refId: index + 1, name: sourceFile?.name, badge: sourceFile?.badge,
   }));
   const references = openedPage ? [{ ...pageReference(openedDocument, openedPage), refId: 1 }]
     : referenceMessage?.references ?? (showSample || selection?.initial ? demoReferences : []);
@@ -258,6 +274,25 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const uploadState = uploadStates[subjectId];
   const initialQuiz = subject.quizzes[0];
   const quizKey = 'initial';
+  const historyItems = newestConversations(conversations.items.filter((item) => historyScope === 'all' || item.subjectId === subjectId));
+
+  useEffect(() => {
+    try {
+      writeSubjectCatalog(subjectCatalog);
+      setSubjectStorageError(false);
+    } catch {
+      setSubjectStorageError(true);
+    }
+  }, [subjectCatalog]);
+
+  useEffect(() => {
+    if (!subjectMenuOpen) return;
+    function closeOutside(event) {
+      if (!subjectPicker.current?.contains(event.target)) setSubjectMenuOpen(false);
+    }
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [subjectMenuOpen]);
 
   useEffect(() => {
     try {
@@ -280,7 +315,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   useEffect(() => {
     if (!live) return;
     const controller = new AbortController();
-    const search = new URLSearchParams({ subject: subject.name });
+    const search = new URLSearchParams({ subject: subject.backendName });
     ragRequest(endpoint, '/api/documents?' + search, { signal: controller.signal }).then((result) => {
       if (controller.signal.aborted) return;
       setDocuments((current) => ({
@@ -297,7 +332,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
       }
     });
     return () => controller.abort();
-  }, [endpoint, live, reloadDocuments, subjectId, subject.name]);
+  }, [endpoint, live, reloadDocuments, subjectId, subject.backendName]);
 
   useEffect(() => {
     const element = dialog.current;
@@ -320,6 +355,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     setView('chat');
     setNavigationOpen(false);
     setMenuOpen(false);
+    setSubjectMenuOpen(false);
   }
 
   function activateConversation(id) {
@@ -338,6 +374,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   }
 
   function switchSubject(id) {
+    setSubjectMenuOpen(false);
     if (id === subjectId) {
       chooseView('chat');
       return;
@@ -345,6 +382,77 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     const latest = newestConversations(conversations.items.filter((item) => item.subjectId === id))[0];
     if (latest) activateConversation(latest.id);
     else startConversation(id);
+  }
+
+  function openSubjectEditor(kind, item) {
+    setSubjectMenuOpen(false);
+    setSubjectError('');
+    setSubjectDraft(item?.name ?? '');
+    setModal({ kind, subject: item });
+  }
+
+  function saveSubject(event) {
+    event.preventDefault();
+    try {
+      const target = modal.subject?.id;
+      const { items, id } = updateSubjectName(subjectCatalog, subjectDraft, target);
+      setSubjectCatalog(items);
+      if (target) {
+        setAnnouncement('学科已重命名');
+        setModal(null);
+      } else {
+        startConversation(id);
+        setAnnouncement('学科已创建');
+      }
+    } catch (error) {
+      setSubjectError(error.message);
+    }
+  }
+
+  function confirmSubjectRemoval() {
+    const target = modal.subject.id;
+    const remaining = subjectCatalog.filter((item) => item.id !== target);
+    if (!remaining.length) return;
+    deletedSubjects.current.add(target);
+    for (const key of uploadVersions.current.keys()) {
+      if (key.startsWith(target + ':')) uploadVersions.current.delete(key);
+    }
+    for (const file of savedUploads.current[target] ?? []) {
+      objectUrls.current.delete(file.url);
+      URL.revokeObjectURL(file.url);
+    }
+    delete savedUploads.current[target];
+    const withoutSubject = ({ [target]: _removed, ...other }) => other;
+    setUploads(withoutSubject);
+    setDocuments(withoutSubject);
+    setDocumentErrors(withoutSubject);
+    setUploadStates(withoutSubject);
+    setNotes(withoutSubject);
+    setSubjectCatalog(remaining);
+    const nextSubjectId = subjectId === target ? remaining[0].id : subjectId;
+    setConversations((current) => {
+      const items = current.items.filter((item) => item.subjectId !== target);
+      if (items.some((item) => item.id === current.activeId)) return { ...current, items };
+      const latest = newestConversations(items.filter((item) => item.subjectId === nextSubjectId))[0];
+      if (latest) return { items, activeId: latest.id };
+      const blank = makeConversation(nextSubjectId);
+      return { items: [blank, ...items], activeId: blank.id };
+    });
+    if (target === subjectId) resetConversationView();
+    setModal(null);
+    setAnnouncement('学科已删除');
+  }
+
+  function rememberSubjectUpload(id) {
+    setSubjectCatalog((items) => items.some((item) => item.id === id && !item.hasUploads)
+      ? items.map((item) => item.id === id ? { ...item, hasUploads: true } : item)
+      : items);
+  }
+
+  function openHistory() {
+    setHistoryScope('subject');
+    setMenuOpen(false);
+    setModal({ kind: 'history' });
   }
 
   function deleteConversation(id) {
@@ -421,7 +529,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
       } else {
         const result = await ragRequest(endpoint, '/api/chat', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ subject: subject.name, question: text }),
+          body: JSON.stringify({ subject: subject.backendName, question: text }),
         });
         appendMessages({
           text: result.answer,
@@ -461,7 +569,8 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
       for (const file of selected) {
         const body = new FormData();
         body.set('file', file);
-        body.set('subject', subject.name);
+        if (deletedSubjects.current.has(subjectId)) return;
+        body.set('subject', subject.backendName);
         try {
           const result = await ragRequest(endpoint, '/api/documents/upload', { method: 'POST', body });
           indexed += 1;
@@ -471,15 +580,20 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
           errors.push(file.name + '：' + error.message);
         }
       }
+      if (deletedSubjects.current.has(subjectId)) return;
       const summary = indexed ? '已入库 ' + indexed + ' 份资料' + (partial ? '，其中 ' + partial + ' 份含无文字页面' : '') : '';
       const message = [summary, ...errors].filter(Boolean).join('。');
       setUploadStates((current) => ({
         ...current, [subjectId]: { pending: current[subjectId].pending - selected.length, message, failed: errors.length > 0 },
       }));
-      if (indexed) setReloadDocuments((current) => current + 1);
+      if (indexed) {
+        rememberSubjectUpload(subjectId);
+        setReloadDocuments((current) => current + 1);
+      }
       if (replaced) setToast({ text: '已更新同名文档' });
       return;
     }
+    if (deletedSubjects.current.has(subjectId)) return;
     setUploadStates((current) => ({
       ...current, [subjectId]: { pending: (current[subjectId]?.pending ?? 0) + selected.length, message: '' },
     }));
@@ -527,6 +641,8 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
         if (uploadVersions.current.get(versionKey) === version) uploadVersions.current.delete(versionKey);
       }
     }
+    if (deletedSubjects.current.has(subjectId)) return;
+    if (added || replaced) rememberSubjectUpload(subjectId);
     const message = [
       replaced ? '已替换 ' + replaced + ' 份资料' : '',
       added ? '已添加 ' + added + ' 个文件' : '',
@@ -557,7 +673,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     if (file.textPages?.length) {
       selectReference({ documentKey: fileNameKey(file.name), page: file.textPages.find((page) => page.content)?.page ?? 1 });
       if (!window.matchMedia('(min-width: 1280px)').matches) setModal({ kind: 'references' });
-    } else if (demo && file.id === sourceFile.id) {
+    } else if (demo && file.id === sourceFile?.id) {
       selectCitation(0);
       setModal({ kind: 'source' });
     } else {
@@ -666,6 +782,9 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     source: source?.name,
     file: modal?.file?.name,
     history: '对话历史',
+    'subject-create': '新建学科',
+    'subject-rename': '重命名学科',
+    'subject-delete': '删除学科',
     note: '学习笔记',
     api: 'API 设置',
     references: '原文参考',
@@ -694,14 +813,48 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
           </div>
         </div>
 
-        <label className="relative mt-9 block">
-          <Layers aria-hidden="true" size={18} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#3470CA]" />
-          <select aria-label="切换学科" value={subjectId} onChange={(event) => switchSubject(event.target.value)}
-            className="h-11 w-full cursor-pointer appearance-none rounded-xl border border-blue-100 bg-white/80 pl-10 pr-8 text-sm font-semibold text-slate-700 outline-none transition hover:border-blue-300 focus-visible:ring-2 focus-visible:ring-blue-400">
-            {subjects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-          <ChevronDown aria-hidden="true" size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
-        </label>
+        <div ref={subjectPicker} className="relative mt-9" onKeyDown={(event) => {
+          if (event.key === 'Escape' && subjectMenuOpen) {
+            setSubjectMenuOpen(false);
+            subjectTrigger.current?.focus();
+          }
+        }}>
+          <button ref={subjectTrigger} type="button" aria-label="切换学科" aria-expanded={subjectMenuOpen}
+            aria-controls="zhixue-subject-picker" onClick={() => setSubjectMenuOpen(!subjectMenuOpen)}
+            className="flex h-11 w-full items-center gap-2.5 rounded-xl border border-blue-100 bg-white/80 px-3.5 text-left text-sm font-semibold text-slate-700 outline-none transition hover:border-blue-300 focus-visible:ring-2 focus-visible:ring-blue-400">
+            <Layers aria-hidden="true" size={18} className="shrink-0 text-[#3470CA]" />
+            <span className="min-w-0 flex-1 truncate">{subject.name}</span>
+            <ChevronDown aria-hidden="true" size={16} className={`shrink-0 text-slate-500 transition ${subjectMenuOpen ? 'rotate-180' : ''}`} />
+          </button>
+          {subjectMenuOpen && (
+            <div id="zhixue-subject-picker" className="absolute inset-x-0 top-full z-20 mt-1.5 overflow-hidden rounded-xl border border-blue-100 bg-white shadow-lg">
+              <ul aria-label="学科列表" className="max-h-[min(13rem,32dvh)] space-y-1 overflow-y-auto p-1">
+                {subjects.map((item) => (
+                  <li key={item.id} className="group flex items-center gap-0.5 rounded-lg hover:bg-blue-50 focus-within:bg-blue-50">
+                    <button type="button" aria-pressed={item.id === subjectId} onClick={() => switchSubject(item.id)}
+                      className={`min-w-0 flex-1 truncate rounded-lg py-2 pl-2.5 text-left text-sm font-medium ${item.id === subjectId ? 'text-blue-700' : 'text-slate-700'}`}>
+                      {item.name}
+                    </button>
+                    <div className="flex shrink-0 items-center opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
+                      <button type="button" aria-label={'重命名学科：' + item.name} title="重命名学科" onClick={() => openSubjectEditor('subject-rename', item)}
+                        className={`${iconButton} !size-8`}><PenLine aria-hidden="true" size={14} /></button>
+                      <button type="button" aria-label={'删除学科：' + item.name} title={subjects.length === 1 ? '至少保留一个学科' : '删除学科'}
+                        disabled={subjects.length === 1} onClick={() => openSubjectEditor('subject-delete', item)}
+                        className={`${iconButton} !size-8 enabled:hover:bg-rose-50 enabled:hover:text-rose-700 disabled:opacity-30`}><Trash2 aria-hidden="true" size={14} /></button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <div className="border-t border-blue-50 bg-white p-2">
+                <button type="button" onClick={() => openSubjectEditor('subject-create')}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2 text-sm font-semibold text-white transition hover:bg-blue-700">
+                  <Plus aria-hidden="true" size={16} /> 新建学科
+                </button>
+              </div>
+            </div>
+          )}
+          {subjectStorageError && <p role="alert" className="mt-1.5 text-xs text-rose-700">浏览器无法保存学科设置。</p>}
+        </div>
 
         <nav aria-label="主要功能" className="mt-5 grid gap-1.5">
           {[{ id: 'chat', label: 'AI 对话', icon: MessageCircle }, { id: 'documents', label: '文档管理', icon: FileText }].map(({ id, label, icon: Icon }) => (
@@ -714,6 +867,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
 
         <section className="mt-5 min-h-0 flex-1 overflow-y-auto border-t border-[#E0EAF9] pt-5">
           <h2 className="px-1 text-sm font-semibold text-[#334155]">已上传资料 <span className="ml-0.5 font-medium text-slate-500">({files.length})</span></h2>
+          {!files.length && !uploadState?.pending && <p className="mt-3 px-1 text-xs leading-5 text-slate-500">暂无资料，可上传本学科的 PDF。</p>}
           {documentErrors[subjectId] && <p role="alert" className="mt-3 px-1 text-xs leading-5 text-rose-700">{documentErrors[subjectId]}</p>}
           <ul className="mt-3 space-y-1">
             {files.map((file) => (
@@ -744,7 +898,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
             <button type="button" className={`${iconButton} md:hidden`} aria-label="打开侧栏" aria-expanded={navigationOpen} onClick={() => setNavigationOpen(true)}><Menu aria-hidden="true" size={21} /></button>
             {view === 'chat' ? (
               <>
-                <button type="button" onClick={() => setModal({ kind: 'history' })} className="flex shrink-0 items-center gap-2 rounded-md text-sm font-medium text-slate-500 transition hover:text-blue-700">
+                <button type="button" onClick={openHistory} className="flex shrink-0 items-center gap-2 rounded-md text-sm font-medium text-slate-500 transition hover:text-blue-700">
                   <Clock3 aria-hidden="true" size={17} /> <span className="hidden min-[400px]:inline">对话历史</span><span className="sr-only min-[400px]:hidden">对话历史</span>
                 </button>
                 <ChevronRight aria-hidden="true" size={15} className="shrink-0 text-slate-400" />
@@ -762,7 +916,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
               <div className="absolute right-0 top-11 z-10 grid w-36 gap-1 rounded-xl border border-blue-100 bg-white p-1.5 shadow-lg" onKeyDown={(event) => {
                 if (event.key === 'Escape') setMenuOpen(false);
               }}>
-                <button type="button" className="rounded-lg px-3 py-2 text-left text-sm hover:bg-blue-50" onClick={() => { setMenuOpen(false); setModal({ kind: 'history' }); }}>对话历史</button>
+                <button type="button" className="rounded-lg px-3 py-2 text-left text-sm hover:bg-blue-50" onClick={openHistory}>对话历史</button>
                 <button type="button" className="rounded-lg px-3 py-2 text-left text-sm hover:bg-blue-50" onClick={startNote}>编辑笔记</button>
                 <button type="button" className="rounded-lg px-3 py-2 text-left text-sm hover:bg-blue-50" onClick={() => { setMenuOpen(false); chooseView(view === 'chat' ? 'documents' : 'chat'); }}>{view === 'chat' ? '文档管理' : 'AI 对话'}</button>
               </div>
@@ -926,8 +1080,14 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
             {modal.kind === 'history' && (
               <div>
                 {historyError && <p role="alert" className="mb-3 text-sm text-rose-700">浏览器无法保存对话历史，刷新后可能丢失本次更新。</p>}
+                <div role="group" aria-label="历史范围" className="mb-3 flex gap-2">
+                  {[['subject', '当前学科'], ['all', '全部学科']].map(([scope, label]) => (
+                    <button key={scope} type="button" aria-pressed={historyScope === scope} onClick={() => setHistoryScope(scope)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium ${historyScope === scope ? 'bg-blue-100 text-blue-800' : 'bg-slate-50 text-slate-600 hover:bg-blue-50'}`}>{label}</button>
+                  ))}
+                </div>
                 <ul className="space-y-2">
-                  {newestConversations(conversations.items).map((item) => (
+                  {historyItems.map((item) => (
                     <li key={item.id} className="flex items-center gap-1 rounded-xl border border-blue-100 pr-2 transition hover:bg-blue-50">
                       <button type="button" aria-current={item.id === conversationId ? 'true' : undefined} onClick={() => activateConversation(item.id)}
                         className="min-w-0 flex-1 rounded-xl p-3 text-left">
@@ -944,6 +1104,31 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                     </li>
                   ))}
                 </ul>
+              </div>
+            )}
+            {['subject-create', 'subject-rename'].includes(modal.kind) && (
+              <form onSubmit={saveSubject} className="space-y-4">
+                <label className="block text-sm font-semibold text-slate-700">
+                  学科名称
+                  <input autoFocus value={subjectDraft} maxLength={40} placeholder="例如：操作系统"
+                    onChange={(event) => { setSubjectDraft(event.target.value); setSubjectError(''); }}
+                    className="mt-1.5 block w-full rounded-xl border border-blue-100 bg-[#F7FAFF] px-3 py-2.5 text-sm font-normal text-slate-900 outline-none focus:border-blue-400" />
+                </label>
+                {subjectError && <p role="alert" className="text-sm text-rose-700">{subjectError}</p>}
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setModal(null)} className={outlineButton}>取消</button>
+                  <button type="submit" className={uploadButton}>{modal.kind === 'subject-create' ? '创建学科' : '保存名称'}</button>
+                </div>
+              </form>
+            )}
+            {modal.kind === 'subject-delete' && (
+              <div className="space-y-4">
+                <p className="break-words text-sm leading-6 text-slate-700">确定删除「{modal.subject.name}」吗？此学科在本浏览器中的文档和对话将一并清除。</p>
+                {live && <p className="text-xs leading-5 text-slate-500">已同步到后端的资料仍保存在服务器上。</p>}
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setModal(null)} className={outlineButton}>取消</button>
+                  <button type="button" onClick={confirmSubjectRemoval} className="rounded-xl bg-rose-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-800">确认删除</button>
+                </div>
               </div>
             )}
             {modal.kind === 'note' && (
