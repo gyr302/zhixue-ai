@@ -1,16 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   ArrowUpRight, BookOpen, Bookmark, Check, ChevronDown, ChevronRight, CircleCheck,
   Clock3, ExternalLink, FileText, Layers, Lightbulb, Menu, MessageCircle,
   MoreHorizontal, Paperclip, PenLine, Plus, Send, Settings, Sparkles, SquarePen, Trash2, UserRound, X,
 } from 'lucide-react';
 import { appendConversationMessages, makeConversation, makeId, newestConversations, readConversations, writeConversations } from './frontend/src/conversations.js';
-import { demoAnswer } from './frontend/src/demo-study.js';
+import { demoAnswer, demoFollowups } from './frontend/src/demo-study.js';
 import { readSubjectCatalog, resolveSubjectId, updateSubjectName, writeSubjectCatalog } from './frontend/src/subjects.js';
+import { tutorModes, tutorStage } from './frontend/src/prompts/tutorPrompts.js';
+import { makeWeakPoint, readWeakPoints, writeWeakPoints } from './frontend/src/weak-points.js';
 import {
-  chapterNumber, fileNameKey, findLocalReferences, pageReference, readApiSettings, requestLocalStudy,
-  saveApiSettings, splitRagQuiz,
+  chapterNumber, fileNameKey, findLocalReferences, isQuizRequest, pageReference, readApiSettings, requestLocalStudy,
+  saveApiSettings, splitFollowups, splitRagQuiz, summarizeWeakPoint, tutorHistory,
 } from './frontend/src/local-study.js';
 
 const defaultSubjects = [
@@ -137,10 +140,13 @@ function citationLinks() {
 function RagMarkdown({ text, message, onCitation }) {
   return (
     <div className="space-y-2 whitespace-normal break-words [&_h1]:font-bold [&_h2]:font-bold [&_h3]:font-bold [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:whitespace-pre-line [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-slate-50 [&_pre]:p-3 [&_ul]:list-disc [&_ul]:pl-5">
-      <Markdown remarkPlugins={[citationLinks]} components={{
+      <Markdown remarkPlugins={[remarkGfm, citationLinks]} components={{
+        table({ children }) {
+          return <div className="max-w-full overflow-x-auto"><table className="w-full border-collapse text-sm [&_td]:border [&_td]:border-blue-100 [&_td]:p-2 [&_th]:border [&_th]:border-blue-100 [&_th]:bg-blue-50 [&_th]:p-2">{children}</table></div>;
+        },
         a({ href, children }) {
           const refId = Number(href?.match(/^#zhixue-ref-(\d+)$/)?.[1]);
-          return message.references.some((item) => item.refId === refId) ? (
+          return message.references?.some((item) => item.refId === refId) ? (
             <button type="button" aria-label={'查看引用 ' + refId} onClick={() => onCitation(message.id, refId)}
               className="m-0.5 inline-flex rounded bg-[#E3EEFF] px-1.5 py-0.5 align-middle text-xs font-bold leading-4 text-[#2563EB] transition hover:bg-blue-200">
               {children}
@@ -153,8 +159,26 @@ function RagMarkdown({ text, message, onCitation }) {
   );
 }
 
-function RagAnswer({ message, onCitation, selected, onSelect }) {
-  const { text, quiz } = message.quiz ? message : splitRagQuiz(message.text);
+function answerContent(message) {
+  const { text, followups } = splitFollowups(message.text ?? '');
+  return { ...(message.quiz ? { text, quiz: message.quiz } : splitRagQuiz(text)), followups: message.followups ?? followups };
+}
+
+function Followups({ items, disabled, onSend }) {
+  if (!items.length) return null;
+  return (
+    <div role="group" aria-label="深度追问" className="mt-3 flex flex-wrap gap-1.5">
+      {items.map((question) => (
+        <button key={question} type="button" disabled={disabled} onClick={() => onSend(question)}
+          className="rounded-2xl bg-[#EBF2FF] px-3 py-1.5 text-left text-xs font-medium leading-5 text-blue-700 transition hover:bg-blue-100 disabled:opacity-50">
+          {question}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function RagAnswer({ message, content: { text, quiz }, onCitation, selected, onSelect }) {
   return (
     <>
       {text && <RagMarkdown text={text} message={message} onCitation={onCitation} />}
@@ -234,6 +258,8 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     ...defaultSubjects.find((item) => item.id === id), id, name, backendName: backendName || name,
   }));
   const [conversations, setConversations] = useState(() => readConversations(subjects, demo, (id) => resolveSubjectId(subjectCatalog, id)));
+  const [weakPoints, setWeakPoints] = useState(() => readWeakPoints(conversations.items, subjects));
+  const [weakPointStorageError, setWeakPointStorageError] = useState(false);
   const [historyError, setHistoryError] = useState(false);
   const [historyScope, setHistoryScope] = useState('subject');
   const [rename, setRename] = useState(null);
@@ -278,7 +304,10 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const requests = useRef(new Set());
 
   const conversation = conversations.items.find((item) => item.id === conversations.activeId);
-  const { id: conversationId, subjectId, messages: thread, selection, answers, marked } = conversation;
+  const { id: conversationId, subjectId, messages: thread, selection, answers } = conversation;
+  const mode = Object.hasOwn(tutorModes, conversation.mode) ? conversation.mode : 'deep';
+  const subjectWeakPoints = weakPoints.filter((item) => item.subjectId === subjectId).slice().reverse()
+    .sort((left, right) => right.createdAt - left.createdAt);
   const subject = subjects.find((item) => item.id === subjectId);
   const showSample = conversation.sample && Boolean(subject.chapter);
   const localFiles = distinctFiles([...(uploads[subjectId] ?? [])].reverse()).reverse();
@@ -304,6 +333,9 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const uploadState = uploadStates[subjectId];
   const initialQuiz = subject.quizzes[0];
   const quizKey = 'initial';
+  const initialMessageId = conversationId + ':' + quizKey;
+  const latestQuiz = thread.reduceRight((quiz, item) => quiz ?? (item.user ? undefined : answerContent(item).quiz), undefined)
+    ?? (showSample ? initialQuiz : undefined);
   const historyItems = newestConversations(conversations.items.filter((item) => historyScope === 'all' || item.subjectId === subjectId));
   const headerRenaming = view === 'chat' && rename?.surface === 'header' && rename.id === conversationId;
   const referenceDrawer = modal?.kind === 'references';
@@ -355,6 +387,15 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
       setHistoryError(true);
     }
   }, [conversations]);
+
+  useEffect(() => {
+    try {
+      writeWeakPoints(weakPoints);
+      setWeakPointStorageError(false);
+    } catch {
+      setWeakPointStorageError(true);
+    }
+  }, [weakPoints]);
 
   useEffect(() => {
     if (scrollOnUpdate.current !== conversationId || view !== 'chat' || !scrollArea.current) return;
@@ -487,6 +528,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     setDocumentErrors(withoutSubject);
     setUploadStates(withoutSubject);
     setNotes(withoutSubject);
+    setWeakPoints((current) => current.filter((item) => item.subjectId !== target));
     setSubjectCatalog(remaining);
     const nextSubjectId = subjectId === target ? remaining[0].id : subjectId;
     setConversations((current) => {
@@ -598,39 +640,48 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     }));
   }
 
-  async function askQuestion(text, requireQuiz, showUser = true) {
+  async function askQuestion(text, { forceQuiz = false, showUser = true, followup = false, restart = false, currentQuiz = latestQuiz } = {}) {
     if (requests.current.has(conversationId)) return;
+    const demoPractice = demo && !followup && mode === 'deep' && chapterNumber(text) !== null
+      && /(?:习题|练习|自测|测试题)[。！!？?]?$/u.test(text);
+    const requireQuiz = forceQuiz || isQuizRequest(text) || demoPractice;
+    const stage = requireQuiz || restart ? 1 : tutorStage(mode, thread, text);
+    const recentWeakPoints = subjectWeakPoints.slice(0, 5).map((item) => item.summary);
+    const tutor = { mode, stage, requireQuiz, currentQuiz, weakPoints: recentWeakPoints };
+    const turn = { mode, ...(requireQuiz ? {} : { tutorStage: stage }) };
     if (showUser) {
       appendMessages({ user: true, text });
       setDraft('');
     }
     selectReference(null);
     if (demo) {
-      appendMessages(demoAnswer(subject, text, thread, requireQuiz));
+      appendMessages({ ...demoAnswer(subject, text, thread, tutor), ...turn });
       return;
     }
-    const previousQuestion = thread.findLast((message) => message.user)?.text ?? '';
-    const searchText = !showUser && previousQuestion ? previousQuestion : text;
-    const references = localApi ? findLocalReferences(localFiles, searchText, thread.filter((message) => message.modelReply).length) : [];
-    if (localApi && !references.length) {
-      appendMessages({ text: '当前学科还没有可检索的 PDF 文本。请先上传带可选文字的 PDF。', references: [] });
-      return;
-    }
+    const previousQuestions = thread.filter((message) => message.user).map((message) => message.text);
+    const contextQuestion = !showUser || followup || stage > 1 ? previousQuestions.at(-1) : '';
+    const quizQuestion = (mode === 'coach' || /(?:这|该)(?:一|道)?题/u.test(text)) && currentQuiz?.question;
+    const searchText = [text, !chapterNumber(text) && contextQuestion, quizQuestion,
+      ...(requireQuiz ? recentWeakPoints : [])].filter(Boolean).join(' ');
     requests.current.add(conversationId);
     setPending((current) => ({ ...current, [conversationId]: true }));
     try {
       if (localApi) {
-        const context = searchText === text ? text : text + '，延续这个主题：' + searchText;
-        appendMessages(await requestLocalStudy(apiSettings, {
-          subject: subject.name, question: context, references, history: thread, requireQuiz,
-        }));
+        const references = findLocalReferences(localFiles, searchText, thread.filter((message) => message.modelReply).length);
+        const reply = await requestLocalStudy(apiSettings, { ...tutor, subject: subject.name, question: text, references, history: thread });
+        appendMessages({ ...reply, ...turn });
       } else {
         const result = await ragRequest(endpoint, '/api/chat', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ subject: subject.backendName, question: text }),
+          body: JSON.stringify({ subject: subject.backendName, question: text, tutor: {
+            mode, stage, require_quiz: requireQuiz, weak_points: recentWeakPoints,
+            search_text: searchText.slice(0, 4000), history: tutorHistory(thread),
+            quiz: currentQuiz && { question: currentQuiz.question.slice(0, 1200), options: currentQuiz.options.map((item) => item.slice(0, 300)) },
+          } }),
         });
+        const { text: answer, followups } = splitFollowups(result.answer);
         appendMessages({
-          text: result.answer,
+          text: answer, followups: mode === 'feynman' ? [] : followups, ...turn,
           references: result.references.map((item) => ({
             refId: item.ref_id, name: item.doc_name, page: item.page, excerpt: item.snippet,
             url: endpoint + item.source_url, badge: /\.pdf$/i.test(item.doc_name) ? 'pdf' : 'word',
@@ -646,11 +697,10 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     }
   }
 
-  function sendMessage() {
-    const text = draft.trim();
+  function sendMessage(value = draft, followup = false) {
+    const text = value.trim();
     if (!text) return;
-    const wantsQuiz = /(?:出题|习题|测试题|出.{0,5}题|自测|练习|单选|选择题|quiz)/i.test(text);
-    askQuestion(text, wantsQuiz || (demo && chapterNumber(text) !== null && !/总结|解释|概括/.test(text)));
+    askQuestion(text, { followup });
   }
 
   async function addFiles(list) {
@@ -803,14 +853,30 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     setModal({ kind: 'note' });
   }
 
-  function markQuestion() {
-    if (marked) return;
-    updateConversation((item) => ({ ...item, marked: true }));
-    appendMessages({ text: `这道题已标记为错题。复习提示：${initialQuiz.explanation}` });
+  function removeWeakPoint(id) {
+    setWeakPoints((current) => current.filter((item) => item.id !== id));
+    setAnnouncement('已移除薄弱点');
+  }
+
+  function toggleWeakPoint(sourceMessageId, text, quiz, selected) {
+    const saved = subjectWeakPoints.find((item) => item.sourceMessageId === sourceMessageId);
+    if (saved) {
+      removeWeakPoint(saved.id);
+      return;
+    }
+    const entry = makeWeakPoint(subjectId, sourceMessageId, text);
+    if (!entry.summary) return;
+    setWeakPoints((current) => [...current, entry]);
+    setAnnouncement('已记录为薄弱点');
+    if (localApi) {
+      summarizeWeakPoint(apiSettings, { subject: subject.name, text, quiz, selected }).then((summary) => {
+        if (summary) setWeakPoints((current) => current.map((item) => item.id === entry.id ? { ...item, summary } : item));
+      }).catch(() => {});
+    }
   }
 
   function addQuiz() {
-    askQuestion('生成一道新的单选自测题', true, false);
+    askQuestion('生成一道新的单选自测题', { forceQuiz: true, showUser: false });
   }
 
   function selectSourceReference(refId) {
@@ -887,6 +953,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     'subject-delete': '删除学科',
     note: '学习笔记',
     api: 'API 设置',
+    'weak-points': '薄弱点',
     references: '原文参考',
   }[modal?.kind];
 
@@ -968,7 +1035,13 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
           {subjectStorageError && <p role="alert" className="mt-1.5 text-xs text-rose-700">浏览器无法保存学科设置。</p>}
         </div>
 
-        <nav aria-label="主要功能" className="mt-5 grid shrink-0 gap-1.5">
+        <button type="button" aria-haspopup="dialog" onClick={() => setModal({ kind: 'weak-points' })}
+          className="mt-2.5 flex min-h-9 shrink-0 items-center gap-2 rounded-lg px-2 text-left text-xs font-medium text-slate-600 hover:bg-blue-50 hover:text-blue-700">
+          <Bookmark aria-hidden="true" size={15} className="text-blue-600" /> 薄弱点
+          <span className="ml-auto rounded-full bg-[#E5EEFF] px-2 py-0.5 font-semibold text-blue-700">{subjectWeakPoints.length}</span>
+        </button>
+
+        <nav aria-label="主要功能" className="mt-2 grid shrink-0 gap-1.5">
           {[{ id: 'chat', label: 'AI 对话', icon: MessageCircle }, { id: 'documents', label: '文档管理', icon: FileText }].map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" aria-current={view === id ? 'page' : undefined} onClick={() => chooseView(id)}
               className={`flex h-11 items-center gap-3 rounded-xl px-3.5 text-left text-sm font-semibold transition ${view === id ? 'bg-gradient-to-r from-[#3B82F6] to-[#2563EB] text-white shadow-[0_5px_13px_rgba(37,99,235,0.24)]' : 'text-slate-600 hover:bg-white/80 hover:text-[#2563EB]'}`}>
@@ -1083,15 +1156,20 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                       </ol>
                       <div className="my-4 border-t border-[#E8EFF8] sm:my-5" />
                       <Quiz quiz={initialQuiz} selected={answers?.[quizKey]} onSelect={(index) => recordAnswer(quizKey, index)} />
+                      {mode !== 'feynman' && <Followups items={demoFollowups(subject)} disabled={pending[conversationId]}
+                        onSend={(question) => sendMessage(question, true)} />}
                     </article>
                     <div aria-label="快捷指令" className="mt-4 flex flex-wrap gap-2 sm:mt-5">
                       {[
-                        { label: '解答此题', icon: CircleCheck, action: () => appendMessages({ text: initialQuiz.explanation }) },
+                        { label: mode === 'coach' ? '拆解此题' : '解答此题', icon: CircleCheck, action: () => askQuestion(
+                          (mode === 'coach' ? '请带我拆解这道题：' : '请讲解这道题：') + initialQuiz.question, { currentQuiz: initialQuiz, restart: true },
+                        ) },
                         { label: '生成更多测试', icon: Sparkles, action: addQuiz },
-                        { label: marked ? '已标记错题' : '错题标记', icon: Bookmark, action: markQuestion, active: marked ?? false },
+                        { label: '错题标记', icon: Bookmark, action: () => toggleWeakPoint(initialMessageId, initialQuiz.question, initialQuiz, answers?.[quizKey]),
+                          active: subjectWeakPoints.some((item) => item.sourceMessageId === initialMessageId) },
                       ].map(({ label, icon: Icon, action, active }) => (
-                        <button key={label} type="button" onClick={action} aria-pressed={active} disabled={active}
-                          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-semibold shadow-sm transition sm:gap-2 sm:px-3.5 sm:text-sm ${active ? 'border-blue-200 bg-blue-50 text-blue-700' : 'border-[#E3ECFA] bg-white/95 text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'}`}>
+                        <button key={label} type="button" onClick={action} aria-pressed={active} disabled={active === undefined && pending[conversationId]}
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-semibold shadow-sm transition disabled:opacity-50 sm:gap-2 sm:px-3.5 sm:text-sm ${active ? 'border-blue-200 bg-blue-50 text-blue-700' : 'border-[#E3ECFA] bg-white/95 text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'}`}>
                           <Icon aria-hidden="true" size={16} className={`text-[#3470CA] ${active ? 'fill-blue-100' : ''}`} /> {label}
                         </button>
                       ))}
@@ -1100,23 +1178,43 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                 </div>
                 </>}
                 <div aria-live="polite" className="space-y-4">
-                  {thread.map((message) => (
-                    <div key={message.id} className={`flex items-start gap-3 ${showSample ? 'first:mt-5' : ''} ${message.user ? 'justify-end' : ''}`}>
-                      {!message.user && <Avatar />}
-                      <div className={`min-w-0 whitespace-pre-wrap break-words rounded-2xl px-3 text-[15px] leading-7 sm:px-5 ${message.references ? 'w-full' : 'max-w-[86%]'} ${message.user ? 'rounded-tr-md bg-[#DCE8FF]/80 py-3 text-[#253858]' : 'rounded-tl-md border border-[#E8EFFB] bg-white py-4 text-slate-700 shadow-sm'}`}>
-                        {message.references ? <RagAnswer message={message} onCitation={(id, refId) => selectLiveReference(id, refId, true)}
-                            selected={answers?.[message.id]} onSelect={(index) => recordAnswer(message.id, index)} />
-                            : message.error ? <span className="text-rose-700">{message.text}</span> : message.text}
+                  {thread.map((message) => {
+                    const content = message.user || message.error ? null : answerContent(message);
+                    const active = subjectWeakPoints.some((item) => item.sourceMessageId === message.id);
+                    return (
+                      <div key={message.id} className={`flex items-start gap-3 ${showSample ? 'first:mt-5' : ''} ${message.user ? 'justify-end' : ''}`}>
+                        {!message.user && <Avatar />}
+                        <div className={`min-w-0 whitespace-pre-wrap break-words rounded-2xl px-3 text-[15px] leading-7 sm:px-5 ${message.references ? 'w-full' : 'max-w-[86%]'} ${message.user ? 'rounded-tr-md bg-[#DCE8FF]/80 py-3 text-[#253858]' : 'rounded-tl-md border border-[#E8EFFB] bg-white py-4 text-slate-700 shadow-sm'}`}>
+                          {content ? <>
+                            <RagAnswer message={message} content={content} onCitation={(id, refId) => selectLiveReference(id, refId, true)}
+                              selected={answers?.[message.id]} onSelect={(index) => recordAnswer(message.id, index)} />
+                            <Followups items={content.followups} disabled={pending[conversationId]} onSend={(question) => sendMessage(question, true)} />
+                            <button type="button" aria-pressed={active} onClick={() => toggleWeakPoint(
+                              message.id, content.quiz?.question ?? content.text, content.quiz, answers?.[message.id],
+                            )} className={`mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2 text-xs hover:bg-blue-50 ${active ? 'bg-blue-50 text-blue-700' : 'text-slate-500'}`}>
+                              <Bookmark aria-hidden="true" size={14} className={active ? 'fill-blue-100' : ''} /> 错题标记
+                            </button>
+                          </> : message.error ? <span className="text-rose-700">{message.text}</span> : message.text}
+                        </div>
+                        {message.user && <Avatar user />}
                       </div>
-                      {message.user && <Avatar user />}
-                    </div>
-                  ))}
+                    );
+                  })}
                   {pending[conversationId] && <p className="mt-4 text-sm text-slate-500">正在检索资料并生成回答…</p>}
                 </div>
               </div>
             </section>
 
             <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-7 sm:pb-[max(1.75rem,env(safe-area-inset-bottom))] lg:px-8">
+              <div role="group" aria-label="学习模式" className="mb-2 flex items-center gap-1.5 overflow-x-auto overscroll-x-contain py-0.5">
+                <span aria-hidden="true" className="shrink-0 pr-0.5 text-xs font-medium text-slate-500">学习模式</span>
+                {Object.entries(tutorModes).map(([id, label]) => (
+                  <button key={id} type="button" aria-pressed={mode === id} onClick={() => updateConversation((item) => ({ ...item, mode: id }))}
+                    className={`min-h-8 shrink-0 whitespace-nowrap rounded-full border px-2.5 text-xs font-semibold transition sm:px-3 ${mode === id ? 'border-blue-200 bg-[#E3EEFF] text-blue-800' : 'border-blue-100 bg-white/90 text-slate-600 hover:bg-blue-50 hover:text-blue-700'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
               <form onSubmit={(event) => { event.preventDefault(); sendMessage(); }} onDragEnter={(event) => {
                 if (!event.dataTransfer.types.includes('Files')) return;
                 event.preventDefault();
@@ -1211,6 +1309,23 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                   <a className={outlineButton} href={modal.file.url + (live ? '?download=true' : '')} download={modal.file.name}>下载文件</a>
                 </div>
               ) : <p className="text-sm leading-6 text-slate-600">这是用于展示文件列表的示例资料。</p>
+            )}
+            {modal.kind === 'weak-points' && (
+              <div>
+                <p className="mb-3 text-sm font-medium text-slate-500">{subject.name} · {subjectWeakPoints.length} 条</p>
+                {weakPointStorageError && <p role="alert" className="mb-3 text-sm text-rose-700">浏览器无法保存薄弱点，刷新后可能丢失本次更新。</p>}
+                {subjectWeakPoints.length ? (
+                  <ul className="space-y-2">
+                    {subjectWeakPoints.map((item) => (
+                      <li key={item.id} className="flex items-center justify-between gap-2 rounded-xl border border-blue-100 pl-3 pr-1.5">
+                        <span className="min-w-0 break-words py-2 text-sm text-slate-700">{item.summary}</span>
+                        <button type="button" aria-label={'删除薄弱点：' + item.summary} title="删除薄弱点" onClick={() => removeWeakPoint(item.id)}
+                          className={`${iconButton} hover:bg-rose-50 hover:text-rose-700`}><Trash2 aria-hidden="true" size={16} /></button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p className="text-sm leading-6 text-slate-600">暂无记录。可在回答或自测题下方选择「错题标记」。</p>}
+              </div>
             )}
             {modal.kind === 'history' && (
               <div>

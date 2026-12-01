@@ -13,7 +13,7 @@ export default defineConfig({
     }),
   ],
   resolve: {
-    dedupe: ['react', 'react-dom', 'lucide-react', 'react-markdown'],
+    dedupe: ['react', 'react-dom', 'lucide-react', 'react-markdown', 'remark-gfm'],
   },
   server: {
     fs: {
