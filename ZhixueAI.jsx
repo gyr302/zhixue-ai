@@ -68,6 +68,30 @@ const uploadButton = 'inline-flex items-center justify-center gap-2 rounded-xl b
 const historyTime = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 const newTitle = '新对话';
 
+function ConversationTitleEditor({ value, onChange, onSave, onCancel }) {
+  return (
+    <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => {
+      event.preventDefault();
+      onSave();
+    }} onKeyDown={(event) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+        if (event.key === 'Enter') event.preventDefault();
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      }
+    }}>
+      <input autoFocus aria-label="对话名称" autoComplete="off" placeholder={newTitle} value={value} onChange={(event) => onChange(event.target.value)}
+        className="min-w-0 flex-1 rounded-lg border border-blue-200 bg-white px-2 py-2 text-base outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500" />
+      <button type="submit" disabled={!value.trim()} className="min-h-10 shrink-0 rounded-lg bg-blue-50 px-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50">保存</button>
+      <button type="button" onClick={onCancel} className="min-h-10 shrink-0 rounded-lg px-2 text-xs font-medium text-slate-600 hover:bg-blue-50">取消</button>
+    </form>
+  );
+}
+
 function distinctFiles(newestFirst) {
   const seen = new Set();
   return newestFirst.filter((file) => {
@@ -212,6 +236,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const [conversations, setConversations] = useState(() => readConversations(subjects, demo, (id) => resolveSubjectId(subjectCatalog, id)));
   const [historyError, setHistoryError] = useState(false);
   const [historyScope, setHistoryScope] = useState('subject');
+  const [rename, setRename] = useState(null);
   const [subjectMenuOpen, setSubjectMenuOpen] = useState(false);
   const [subjectDraft, setSubjectDraft] = useState('');
   const [subjectError, setSubjectError] = useState('');
@@ -236,6 +261,11 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const subjectTrigger = useRef(null);
   const deletedSubjects = useRef(new Set());
   const fileInput = useRef(null);
+  const shell = useRef(null);
+  const navigationTrigger = useRef(null);
+  const navigationClose = useRef(null);
+  const titleTrigger = useRef(null);
+  const historyRenameTriggers = useRef(new Map());
   const messageInput = useRef(null);
   const scrollArea = useRef(null);
   const dialog = useRef(null);
@@ -275,6 +305,29 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const initialQuiz = subject.quizzes[0];
   const quizKey = 'initial';
   const historyItems = newestConversations(conversations.items.filter((item) => historyScope === 'all' || item.subjectId === subjectId));
+  const headerRenaming = view === 'chat' && rename?.surface === 'header' && rename.id === conversationId;
+  const referenceDrawer = modal?.kind === 'references';
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const element = shell.current;
+    if (!viewport) return;
+    function fitViewport() {
+      const height = viewport.scale === 1 && viewport.height < window.innerHeight - 1 ? Math.round(viewport.height) + 'px' : '';
+      element.style.setProperty('--zhixue-viewport-height', height);
+    }
+    fitViewport();
+    viewport.addEventListener('resize', fitViewport);
+    window.addEventListener('resize', fitViewport);
+    return () => {
+      viewport.removeEventListener('resize', fitViewport);
+      window.removeEventListener('resize', fitViewport);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (navigationOpen) navigationClose.current?.focus({ preventScroll: true });
+  }, [navigationOpen]);
 
   useEffect(() => {
     try {
@@ -353,9 +406,15 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   function resetConversationView() {
     setDraft('');
     setView('chat');
-    setNavigationOpen(false);
+    closeNavigation();
     setMenuOpen(false);
+    setRename(null);
+  }
+
+  function closeNavigation(restoreFocus = false) {
+    setNavigationOpen(false);
     setSubjectMenuOpen(false);
+    if (restoreFocus) navigationTrigger.current?.focus();
   }
 
   function activateConversation(id) {
@@ -452,7 +511,44 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   function openHistory() {
     setHistoryScope('subject');
     setMenuOpen(false);
+    setRename(null);
     setModal({ kind: 'history' });
+  }
+
+  function beginConversationRename(item, surface) {
+    setMenuOpen(false);
+    if (surface === 'header') setView('chat');
+    setRename({ id: item.id, surface, value: item.title });
+  }
+
+  function finishConversationRename() {
+    const { id, surface } = rename;
+    setRename(null);
+    requestAnimationFrame(() => {
+      const trigger = surface === 'header' ? titleTrigger.current : historyRenameTriggers.current.get(id);
+      trigger?.focus();
+    });
+  }
+
+  function saveConversationRename() {
+    const title = rename.value.trim();
+    if (!title) return;
+    setConversations((current) => ({
+      ...current,
+      items: current.items.map((item) => item.id === rename.id ? { ...item, title } : item),
+    }));
+    finishConversationRename();
+    setAnnouncement('对话名称已保存');
+  }
+
+  function renderConversationTitleEditor() {
+    return <ConversationTitleEditor value={rename.value} onChange={(value) => setRename((current) => ({ ...current, value }))}
+      onSave={saveConversationRename} onCancel={finishConversationRename} />;
+  }
+
+  function closeDialog() {
+    if (rename?.surface === 'history') setRename(null);
+    setModal(null);
   }
 
   function deleteConversation(id) {
@@ -466,6 +562,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
       return { items: [blank], activeId: blank.id };
     });
     if (id === conversationId) resetConversationView();
+    if (rename?.id === id) setRename(null);
   }
 
   function updateConversation(update) {
@@ -485,7 +582,8 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
 
   function chooseView(nextView) {
     setView(nextView);
-    setNavigationOpen(false);
+    closeNavigation();
+    setRename(null);
   }
 
   function appendMessages(...messages) {
@@ -670,6 +768,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   }
 
   function showFile(file) {
+    if (navigationOpen) closeNavigation(true);
     if (file.textPages?.length) {
       selectReference({ documentKey: fileNameKey(file.name), page: file.textPages.find((page) => page.content)?.page ?? 1 });
       if (!window.matchMedia('(min-width: 1280px)').matches) setModal({ kind: 'references' });
@@ -719,12 +818,12 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     else selectCitation(refId - 1);
   }
 
-  function renderReference() {
+  function renderReference(inDrawer = false) {
     return (
       <>
-        <div className="flex items-center gap-2.5 border-b border-[#E9EFF8] pb-4">
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#E9EFF8] pb-3 sm:gap-2.5">
           <BookOpen aria-hidden="true" size={21} className="shrink-0 text-[#2563EB]" />
-          <h2 className="whitespace-nowrap text-lg font-bold tracking-tight text-[#1E293B]">原文参考</h2>
+          <h2 id={inDrawer ? 'zhixue-dialog-title' : undefined} className="whitespace-nowrap text-lg font-bold tracking-tight text-[#1E293B]">原文参考</h2>
           {openedPage ? (
             <select aria-label="原文页码" value={openedPage.page}
               onChange={(event) => {
@@ -743,6 +842,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
               </button>
             ))}
           </div>}
+          {inDrawer && <button type="button" aria-label="关闭弹窗" title="关闭原文参考" onClick={closeDialog} className={iconButton}><X aria-hidden="true" size={20} /></button>}
         </div>
         <div aria-live="polite" className="mt-5">
           {source ? <div key={source.name + source.refId + source.page} className="overflow-hidden rounded-2xl border border-[#E2ECFB] motion-safe:animate-[zhixue-reveal_230ms_ease-out]">
@@ -791,17 +891,27 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   }[modal?.kind];
 
   return (
-    <div lang="zh-CN" className="flex h-screen h-[100dvh] overflow-hidden bg-gradient-to-br from-[#EEF4FF] via-[#F7FAFF] to-[#FFFFFF] text-[#1E293B] antialiased [font-family:Inter,'Segoe_UI','PingFang_SC','Microsoft_YaHei',sans-serif] selection:bg-blue-100">
-      <style>{'@keyframes zhixue-reveal { from { opacity: .45; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }'}</style>
+    <div ref={shell} lang="zh-CN" className="relative flex h-[100dvh] max-h-[var(--zhixue-viewport-height,100dvh)] overflow-hidden bg-gradient-to-br from-[#EEF4FF] via-[#F7FAFF] to-[#FFFFFF] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-[#1E293B] antialiased [font-family:Inter,'Segoe_UI','PingFang_SC','Microsoft_YaHei',sans-serif] selection:bg-blue-100">
+      <style>{`
+        @keyframes zhixue-reveal { from { opacity: .45; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes zhixue-sheet { from { transform: translateY(100%); } to { transform: translateY(0); } }
+        @keyframes zhixue-side { from { transform: translateX(100%); } to { transform: translateX(0); } }
+      `}</style>
       <input ref={fileInput} type="file" accept={live ? '.pdf,.docx' : undefined} multiple hidden onChange={(event) => {
-        addFiles(event.currentTarget.files);
+        const selected = event.currentTarget.files;
+        if (selected.length) {
+          if (navigationOpen) closeNavigation(true);
+          addFiles(selected);
+        }
         event.currentTarget.value = '';
       }} />
       <div role="status" className="sr-only">{announcement}</div>
       {toast && <div role="status" className="pointer-events-none fixed bottom-24 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap rounded-xl border border-blue-100 bg-white px-4 py-2.5 text-sm text-slate-700 shadow-md">{toast.text}</div>}
 
-      {navigationOpen && <button type="button" aria-label="关闭侧栏" onClick={() => setNavigationOpen(false)} className="fixed inset-0 z-20 bg-slate-900/20 md:hidden" />}
-      <aside aria-label="学习导航" className={`fixed inset-y-0 left-0 z-30 flex w-64 shrink-0 flex-col border-r border-[#E3EDFD] bg-[#F2F7FF] p-5 transition-transform md:static md:z-auto md:translate-x-0 md:bg-blue-50/35 ${navigationOpen ? 'translate-x-0' : '-translate-x-full max-md:invisible'}`}>
+      {navigationOpen && <button type="button" aria-label="关闭侧栏" onClick={() => closeNavigation(true)} className="absolute inset-0 z-20 bg-slate-900/20 md:hidden" />}
+      <aside id="zhixue-navigation" aria-label="学习导航" onKeyDown={(event) => {
+        if (event.key === 'Escape' && navigationOpen) closeNavigation(true);
+      }} className={`absolute inset-y-0 left-0 z-30 flex w-64 max-w-[calc(100%-2rem)] shrink-0 flex-col border-r border-[#E3EDFD] bg-[#F2F7FF] p-5 max-md:overflow-y-auto max-md:overscroll-contain max-md:pb-[max(1.25rem,env(safe-area-inset-bottom))] max-md:pl-[max(1.25rem,env(safe-area-inset-left))] max-md:pt-[max(1.25rem,env(safe-area-inset-top))] motion-safe:transition-transform md:static md:z-auto md:translate-x-0 md:bg-blue-50/35 ${navigationOpen ? 'translate-x-0' : '-translate-x-full max-md:invisible'}`}>
         <div className="flex items-center gap-3 px-1 pt-2.5">
           <div className="relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-[13px] border border-white/55 bg-gradient-to-br from-[#70A6FB] via-[#4389F5] to-[#255DDA] text-white shadow-[0_5px_12px_rgba(37,99,235,0.23)]">
             <BookOpen aria-hidden="true" size={25} strokeWidth={1.75} className="relative z-10 fill-white/20 drop-shadow-sm" />
@@ -811,10 +921,12 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
             <h1 className="text-[23px] font-bold leading-7 tracking-tight text-[#172541]">知学 AI</h1>
             <p className="mt-0.5 whitespace-nowrap text-xs leading-5 text-slate-500">你的专属学习助手</p>
           </div>
+          <button ref={navigationClose} type="button" aria-label="收起学习导航" onClick={() => closeNavigation(true)} className={`${iconButton} -mr-2 ml-auto md:hidden`}><X aria-hidden="true" size={18} /></button>
         </div>
 
         <div ref={subjectPicker} className="relative mt-9" onKeyDown={(event) => {
           if (event.key === 'Escape' && subjectMenuOpen) {
+            event.stopPropagation();
             setSubjectMenuOpen(false);
             subjectTrigger.current?.focus();
           }
@@ -856,7 +968,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
           {subjectStorageError && <p role="alert" className="mt-1.5 text-xs text-rose-700">浏览器无法保存学科设置。</p>}
         </div>
 
-        <nav aria-label="主要功能" className="mt-5 grid gap-1.5">
+        <nav aria-label="主要功能" className="mt-5 grid shrink-0 gap-1.5">
           {[{ id: 'chat', label: 'AI 对话', icon: MessageCircle }, { id: 'documents', label: '文档管理', icon: FileText }].map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" aria-current={view === id ? 'page' : undefined} onClick={() => chooseView(id)}
               className={`flex h-11 items-center gap-3 rounded-xl px-3.5 text-left text-sm font-semibold transition ${view === id ? 'bg-gradient-to-r from-[#3B82F6] to-[#2563EB] text-white shadow-[0_5px_13px_rgba(37,99,235,0.24)]' : 'text-slate-600 hover:bg-white/80 hover:text-[#2563EB]'}`}>
@@ -865,7 +977,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
           ))}
         </nav>
 
-        <section className="mt-5 min-h-0 flex-1 overflow-y-auto border-t border-[#E0EAF9] pt-5">
+        <section className="mt-5 min-h-0 flex-1 overflow-y-auto border-t border-[#E0EAF9] pt-5 max-md:min-h-20">
           <h2 className="px-1 text-sm font-semibold text-[#334155]">已上传资料 <span className="ml-0.5 font-medium text-slate-500">({files.length})</span></h2>
           {!files.length && !uploadState?.pending && <p className="mt-3 px-1 text-xs leading-5 text-slate-500">暂无资料，可上传本学科的 PDF。</p>}
           {documentErrors[subjectId] && <p role="alert" className="mt-3 px-1 text-xs leading-5 text-rose-700">{documentErrors[subjectId]}</p>}
@@ -884,30 +996,45 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
         {uploadState && <p role="status" className={`mt-2 max-h-24 overflow-y-auto px-1 text-xs leading-5 ${uploadState.failed ? 'text-rose-700' : 'text-slate-600'}`}>
           {uploadState.pending ? '正在解析并索引资料… ' + uploadState.pending + ' 份' : uploadState.message}
         </p>}
-        <button type="button" onClick={openApiSettings} className={`${outlineButton} mt-4 w-full`}>
+        <button type="button" onClick={openApiSettings} className={`${outlineButton} mt-4 w-full shrink-0`}>
           <Settings aria-hidden="true" size={17} /> API 设置
         </button>
-        <button type="button" onClick={() => fileInput.current.click()} className={`${uploadButton} mt-2 w-full`}>
+        <button type="button" onClick={() => fileInput.current.click()} className={`${uploadButton} mt-2 w-full shrink-0`}>
           <Plus aria-hidden="true" size={19} /> 上传文件
         </button>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col">
-        <header className="mx-4 flex min-h-[67px] shrink-0 items-center justify-between gap-2 border-b border-[#E4EDF8] sm:mx-7 lg:mx-8">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <button type="button" className={`${iconButton} md:hidden`} aria-label="打开侧栏" aria-expanded={navigationOpen} onClick={() => setNavigationOpen(true)}><Menu aria-hidden="true" size={21} /></button>
+      <main className="flex w-full min-w-0 flex-1 flex-col">
+        <header className="mx-3 flex min-h-[56px] shrink-0 items-center gap-1 border-b border-[#E4EDF8] sm:mx-7 sm:min-h-[67px] sm:gap-2 lg:mx-8">
+          <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2.5">
+            <button ref={navigationTrigger} type="button" className={`${iconButton} md:hidden`} aria-label="打开侧栏" aria-expanded={navigationOpen} aria-controls="zhixue-navigation" onClick={() => setNavigationOpen(true)}><Menu aria-hidden="true" size={21} /></button>
             {view === 'chat' ? (
               <>
-                <button type="button" onClick={openHistory} className="flex shrink-0 items-center gap-2 rounded-md text-sm font-medium text-slate-500 transition hover:text-blue-700">
-                  <Clock3 aria-hidden="true" size={17} /> <span className="hidden min-[400px]:inline">对话历史</span><span className="sr-only min-[400px]:hidden">对话历史</span>
+                <button type="button" aria-label="对话历史" title="对话历史" onClick={openHistory} className="flex min-h-9 min-w-9 shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium text-slate-500 transition hover:text-blue-700">
+                  <Clock3 aria-hidden="true" size={17} /> <span aria-hidden="true" className="hidden min-[560px]:max-md:inline lg:inline">对话历史</span>
                 </button>
-                <ChevronRight aria-hidden="true" size={15} className="shrink-0 text-slate-400" />
-                <h2 className="truncate text-sm font-bold sm:text-base">{conversation.title || newTitle}</h2>
+                <ChevronRight aria-hidden="true" size={13} className="shrink-0 text-slate-400" />
+                {headerRenaming ? renderConversationTitleEditor() : (
+                  <>
+                    <h2 className="min-w-0 text-sm font-bold sm:text-base">
+                      <button type="button" title={conversation.title || newTitle} onClick={() => beginConversationRename(conversation, 'header')}
+                        className="block min-h-9 w-full truncate rounded-md text-left hover:text-blue-700">{conversation.title || newTitle}</button>
+                    </h2>
+                    <button ref={titleTrigger} type="button" aria-label="重命名当前对话" title="重命名当前对话"
+                      onClick={() => beginConversationRename(conversation, 'header')} className={iconButton}><PenLine aria-hidden="true" size={16} /></button>
+                  </>
+                )}
               </>
             ) : <h2 className="truncate text-base font-bold">文档管理</h2>}
           </div>
-          <div className="relative flex shrink-0 items-center gap-1 sm:gap-2">
-            <button type="button" aria-label="原文参考" title="原文参考" className={`${iconButton} xl:hidden`} onClick={() => setModal({ kind: 'references' })}><BookOpen aria-hidden="true" size={19} /></button>
+          <div className={`relative shrink-0 items-center gap-1 sm:gap-2 ${headerRenaming ? 'hidden sm:flex' : 'flex'}`}>
+            <button type="button" aria-label="原文参考" aria-describedby="zhixue-reference-count" aria-haspopup="dialog" title="原文参考"
+              className={`${iconButton} relative gap-1 min-[380px]:max-md:w-auto min-[380px]:max-md:pl-2 min-[380px]:max-md:pr-4 min-[900px]:w-auto min-[900px]:pl-2 min-[900px]:pr-4 xl:hidden`} onClick={() => setModal({ kind: 'references' })}>
+              <BookOpen aria-hidden="true" size={19} />
+              <span aria-hidden="true" className="hidden whitespace-nowrap text-xs font-medium min-[380px]:max-md:inline min-[900px]:inline">原文参考</span>
+              <span aria-hidden="true" className="absolute right-0 top-0 grid min-w-3.5 place-items-center rounded-full bg-blue-100 px-0.5 text-[10px] font-bold leading-[14px] text-blue-700">{references.length}</span>
+              <span id="zhixue-reference-count" className="sr-only">{references.length} 条引用</span>
+            </button>
             <button type="button" aria-label="新建对话" title="新建对话" className={iconButton} onClick={() => startConversation()}><SquarePen aria-hidden="true" size={19} /></button>
             <button type="button" aria-label="更多操作" title="更多操作" aria-expanded={menuOpen} className={iconButton} onClick={() => setMenuOpen(!menuOpen)} onKeyDown={(event) => {
               if (event.key === 'Escape') setMenuOpen(false);
@@ -917,6 +1044,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                 if (event.key === 'Escape') setMenuOpen(false);
               }}>
                 <button type="button" className="rounded-lg px-3 py-2 text-left text-sm hover:bg-blue-50" onClick={openHistory}>对话历史</button>
+                <button type="button" className="rounded-lg px-3 py-2 text-left text-sm hover:bg-blue-50" onClick={() => beginConversationRename(conversation, 'header')}>重命名当前对话</button>
                 <button type="button" className="rounded-lg px-3 py-2 text-left text-sm hover:bg-blue-50" onClick={startNote}>编辑笔记</button>
                 <button type="button" className="rounded-lg px-3 py-2 text-left text-sm hover:bg-blue-50" onClick={() => { setMenuOpen(false); chooseView(view === 'chat' ? 'documents' : 'chat'); }}>{view === 'chat' ? '文档管理' : 'AI 对话'}</button>
               </div>
@@ -927,20 +1055,20 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
         {view === 'chat' ? (
           <>
             <section ref={scrollArea} aria-label="对话消息" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              <div className="mx-auto max-w-3xl px-4 pb-6 pt-7 sm:px-7 sm:pt-10 lg:px-8">
+              <div className="mx-auto max-w-3xl px-3 pb-6 pt-5 sm:px-7 sm:pt-10 lg:px-8">
                 {!showSample && !thread.length && <p className="rounded-2xl border border-blue-100 bg-white p-5 text-sm leading-6 text-slate-600">{demo ? '输入消息开始对话。' : '可上传本学科的 ' + (live ? 'PDF 或 Word' : 'PDF') + ' 资料，或对已上传的资料提问。'}</p>}
                 {!showSample && <button type="button" onClick={addQuiz} disabled={pending[conversationId]} className={`${outlineButton} my-3 disabled:opacity-50`}>
                   <Sparkles aria-hidden="true" size={16} /> 生成更多测试
                 </button>}
                 {showSample && <>
                 <div className="flex items-start justify-end gap-2.5 sm:gap-3">
-                  <p className="max-w-[86%] whitespace-pre-wrap break-words rounded-2xl rounded-tr-md bg-[#DCE8FF]/80 px-4 py-3 text-[15px] font-medium leading-7 text-[#253858] sm:px-5">{subject.prompt}</p>
+                  <p className="min-w-0 max-w-[86%] whitespace-pre-wrap break-words rounded-2xl rounded-tr-md bg-[#DCE8FF]/80 px-3 py-3 text-[15px] font-medium leading-7 text-[#253858] sm:px-5">{subject.prompt}</p>
                   <Avatar user />
                 </div>
                 <div className="mt-6 flex items-start gap-2.5 sm:mt-8 sm:gap-3">
                   <Avatar />
                   <div className="min-w-0 flex-1">
-                    <article className="rounded-2xl rounded-tl-md border border-[#E8EFFB] bg-white/95 p-4 shadow-[0_4px_24px_rgba(37,99,235,0.06)] sm:p-6">
+                    <article className="rounded-2xl rounded-tl-md border border-[#E8EFFB] bg-white/95 p-3 shadow-[0_4px_24px_rgba(37,99,235,0.06)] sm:p-6">
                       <h2 className="flex items-center gap-2.5 text-lg font-bold tracking-tight">
                         <Lightbulb aria-hidden="true" size={21} className="shrink-0 fill-amber-100 text-amber-600" /> {subject.heading}
                       </h2>
@@ -975,7 +1103,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                   {thread.map((message) => (
                     <div key={message.id} className={`flex items-start gap-3 ${showSample ? 'first:mt-5' : ''} ${message.user ? 'justify-end' : ''}`}>
                       {!message.user && <Avatar />}
-                      <div className={`min-w-0 whitespace-pre-wrap break-words rounded-2xl text-[15px] leading-7 ${message.references ? 'w-full' : 'max-w-[86%]'} ${message.user ? 'rounded-tr-md bg-[#DCE8FF]/80 px-5 py-3 text-[#253858]' : 'rounded-tl-md border border-[#E8EFFB] bg-white px-5 py-4 text-slate-700 shadow-sm'}`}>
+                      <div className={`min-w-0 whitespace-pre-wrap break-words rounded-2xl px-3 text-[15px] leading-7 sm:px-5 ${message.references ? 'w-full' : 'max-w-[86%]'} ${message.user ? 'rounded-tr-md bg-[#DCE8FF]/80 py-3 text-[#253858]' : 'rounded-tl-md border border-[#E8EFFB] bg-white py-4 text-slate-700 shadow-sm'}`}>
                         {message.references ? <RagAnswer message={message} onCitation={(id, refId) => selectLiveReference(id, refId, true)}
                             selected={answers?.[message.id]} onSelect={(index) => recordAnswer(message.id, index)} />
                             : message.error ? <span className="text-rose-700">{message.text}</span> : message.text}
@@ -988,7 +1116,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
               </div>
             </section>
 
-            <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pb-5 pt-2 sm:px-7 sm:pb-7 lg:px-8">
+            <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-7 sm:pb-[max(1.75rem,env(safe-area-inset-bottom))] lg:px-8">
               <form onSubmit={(event) => { event.preventDefault(); sendMessage(); }} onDragEnter={(event) => {
                 if (!event.dataTransfer.types.includes('Files')) return;
                 event.preventDefault();
@@ -1047,14 +1175,21 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
         {renderReference()}
       </aside>
 
-      <dialog ref={dialog} aria-labelledby="zhixue-dialog-title" onCancel={(event) => { event.preventDefault(); setModal(null); }} className="m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-3xl border border-blue-100 bg-white p-5 text-[#1E293B] shadow-xl backdrop:bg-slate-900/30 sm:p-6">
+      <dialog ref={dialog} aria-labelledby="zhixue-dialog-title" onCancel={(event) => { event.preventDefault(); closeDialog(); }} onClick={(event) => {
+        if (!referenceDrawer || event.target !== event.currentTarget) return;
+        const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) closeDialog();
+      }} className={`overflow-y-auto overscroll-contain border border-blue-100 bg-white text-[#1E293B] shadow-xl backdrop:bg-slate-900/30 ${referenceDrawer
+        ? 'fixed inset-x-0 bottom-0 top-auto m-0 max-h-[min(82dvh,var(--zhixue-viewport-height,100dvh))] w-full max-w-none rounded-t-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] motion-safe:animate-[zhixue-sheet_200ms_ease-out] md:inset-y-0 md:left-auto md:right-0 md:h-full md:max-h-[100dvh] md:w-96 md:rounded-l-3xl md:rounded-tr-none md:p-5 md:motion-safe:animate-[zhixue-side_200ms_ease-out]'
+        : 'm-auto max-h-[min(85dvh,calc(var(--zhixue-viewport-height,100dvh)-1rem))] w-[calc(100%-2rem)] max-w-lg rounded-3xl p-5 sm:p-6'}`}>
         {modal && (
           <>
-            <div className={`flex items-center justify-between gap-3 ${modal.kind === 'references' ? 'mb-3' : 'mb-4'}`}>
-              <h2 id="zhixue-dialog-title" className={`min-w-0 break-words text-lg font-bold ${modal.kind === 'references' ? 'sr-only' : ''}`}>{modalTitle}</h2>
-              <button type="button" aria-label="关闭弹窗" className={`${iconButton} ml-auto`} onClick={() => setModal(null)}><X aria-hidden="true" size={20} /></button>
-            </div>
-            {modal.kind === 'references' && renderReference()}
+            {referenceDrawer ? renderReference(true) : (
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <h2 id="zhixue-dialog-title" className="min-w-0 break-words text-lg font-bold">{modalTitle}</h2>
+                <button type="button" aria-label="关闭弹窗" className={`${iconButton} ml-auto`} onClick={closeDialog}><X aria-hidden="true" size={20} /></button>
+              </div>
+            )}
             {modal.kind === 'source' && (
               <>
                 <p className="text-sm font-medium text-slate-500">示例原文 · 第{source.page}页</p>
@@ -1082,21 +1217,32 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
                 {historyError && <p role="alert" className="mb-3 text-sm text-rose-700">浏览器无法保存对话历史，刷新后可能丢失本次更新。</p>}
                 <div role="group" aria-label="历史范围" className="mb-3 flex gap-2">
                   {[['subject', '当前学科'], ['all', '全部学科']].map(([scope, label]) => (
-                    <button key={scope} type="button" aria-pressed={historyScope === scope} onClick={() => setHistoryScope(scope)}
+                    <button key={scope} type="button" aria-pressed={historyScope === scope} onClick={() => { setHistoryScope(scope); setRename(null); }}
                       className={`rounded-lg px-3 py-1.5 text-xs font-medium ${historyScope === scope ? 'bg-blue-100 text-blue-800' : 'bg-slate-50 text-slate-600 hover:bg-blue-50'}`}>{label}</button>
                   ))}
                 </div>
                 <ul className="space-y-2">
                   {historyItems.map((item) => (
                     <li key={item.id} className="flex items-center gap-1 rounded-xl border border-blue-100 pr-2 transition hover:bg-blue-50">
-                      <button type="button" aria-current={item.id === conversationId ? 'true' : undefined} onClick={() => activateConversation(item.id)}
-                        className="min-w-0 flex-1 rounded-xl p-3 text-left">
-                        <span className="block truncate text-sm font-semibold">{item.title || newTitle}</span>
-                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
-                          <span>{subjects.find((entry) => entry.id === item.subjectId).name}</span>
-                          <time dateTime={new Date(item.updatedAt).toISOString()}>{historyTime.format(item.updatedAt)}</time>
-                        </span>
-                      </button>
+                      {rename?.surface === 'history' && rename.id === item.id ? (
+                        <div className="flex min-w-0 flex-1 p-2">{renderConversationTitleEditor()}</div>
+                      ) : (
+                        <>
+                          <button type="button" aria-current={item.id === conversationId ? 'true' : undefined} onClick={() => activateConversation(item.id)}
+                            className="min-w-0 flex-1 rounded-xl p-3 text-left">
+                            <span className="block truncate text-sm font-semibold">{item.title || newTitle}</span>
+                            <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                              <span>{subjects.find((entry) => entry.id === item.subjectId).name}</span>
+                              <time dateTime={new Date(item.updatedAt).toISOString()}>{historyTime.format(item.updatedAt)}</time>
+                            </span>
+                          </button>
+                          <button ref={(element) => {
+                            if (element) historyRenameTriggers.current.set(item.id, element);
+                            else historyRenameTriggers.current.delete(item.id);
+                          }} type="button" aria-label={'重命名对话：' + (item.title || newTitle)} title="重命名对话"
+                            onClick={() => beginConversationRename(item, 'history')} className={iconButton}><PenLine aria-hidden="true" size={16} /></button>
+                        </>
+                      )}
                       <button type="button" aria-label={'删除对话：' + (item.title || newTitle)} title="删除对话"
                         className={`${iconButton} hover:bg-rose-50 hover:text-rose-700`} onClick={() => deleteConversation(item.id)}>
                         <Trash2 aria-hidden="true" size={16} />
