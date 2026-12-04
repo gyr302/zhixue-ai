@@ -705,12 +705,24 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
 
   async function addFiles(list) {
     if (!list?.length) return;
-    const selected = distinctFiles(Array.from(list).reverse()).reverse();
+    const extensions = live ? ['pdf', 'docx'] : ['pdf', 'md', 'markdown', 'txt', 'doc', 'docx'];
+    const picked = Array.from(list);
+    const supported = picked.filter((file) => extensions.includes(/\.([^.]+)$/.exec(file.name.toLowerCase())?.[1]));
+    const skipped = picked.length - supported.length;
+    const warning = skipped ? '已忽略 ' + skipped + ' 个不支持的文件。支持 ' + extensions.map((extension) => '.' + extension).join('、') : '';
+    const selected = distinctFiles(supported.reverse()).reverse();
+    if (warning) setToast({ text: warning });
+    if (!selected.length) {
+      setUploadStates((current) => ({
+        ...current, [subjectId]: { pending: current[subjectId]?.pending ?? 0, message: warning, failed: true },
+      }));
+      return;
+    }
+    const errors = warning ? [warning] : [];
     if (live) {
       setUploadStates((current) => ({
         ...current, [subjectId]: { pending: (current[subjectId]?.pending ?? 0) + selected.length, message: '' },
       }));
-      const errors = [];
       let indexed = 0;
       let partial = 0;
       let replaced = false;
@@ -738,14 +750,13 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
         rememberSubjectUpload(subjectId);
         setReloadDocuments((current) => current + 1);
       }
-      if (replaced) setToast({ text: '已更新同名文档' });
+      if (replaced && !warning) setToast({ text: '已更新同名文档' });
       return;
     }
     if (deletedSubjects.current.has(subjectId)) return;
     setUploadStates((current) => ({
       ...current, [subjectId]: { pending: (current[subjectId]?.pending ?? 0) + selected.length, message: '' },
     }));
-    const errors = [];
     let added = 0;
     let replaced = 0;
     let emptyPdfs = 0;
@@ -758,7 +769,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     });
     for (const { file, key, versionKey, version } of queued) {
       if (uploadVersions.current.get(versionKey) !== version) continue;
-      const badge = /\.pdf$/i.test(file.name) || file.type === 'application/pdf' ? 'pdf' : /\.docx?$/i.test(file.name) ? 'word' : 'file';
+      const badge = /\.pdf$/i.test(file.name) ? 'pdf' : /\.docx?$/i.test(file.name) ? 'word' : 'file';
       try {
         const textPages = badge === 'pdf' ? await (await import('./frontend/src/pdf-source.js')).readPdfPages(file) : [];
         if (uploadVersions.current.get(versionKey) !== version) continue;
@@ -800,7 +811,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     setUploadStates((current) => ({
       ...current, [subjectId]: { pending: current[subjectId].pending - selected.length, message: message || current[subjectId].message, failed: errors.length > 0 },
     }));
-    if (replaced) setToast({ text: '已更新同名文档' });
+    if (replaced && !warning) setToast({ text: '已更新同名文档' });
   }
 
   function selectCitation(index, fromChat = false) {
@@ -964,7 +975,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
         @keyframes zhixue-sheet { from { transform: translateY(100%); } to { transform: translateY(0); } }
         @keyframes zhixue-side { from { transform: translateX(100%); } to { transform: translateX(0); } }
       `}</style>
-      <input ref={fileInput} type="file" accept={live ? '.pdf,.docx' : undefined} multiple hidden onChange={(event) => {
+      <input ref={fileInput} type="file" multiple hidden onChange={(event) => {
         const selected = event.currentTarget.files;
         if (selected.length) {
           if (navigationOpen) closeNavigation(true);
@@ -973,7 +984,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
         event.currentTarget.value = '';
       }} />
       <div role="status" className="sr-only">{announcement}</div>
-      {toast && <div role="status" className="pointer-events-none fixed bottom-24 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap rounded-xl border border-blue-100 bg-white px-4 py-2.5 text-sm text-slate-700 shadow-md">{toast.text}</div>}
+      {toast && <div role="status" className="pointer-events-none fixed bottom-24 left-1/2 z-40 w-max max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-xl border border-blue-100 bg-white px-4 py-2.5 text-center text-sm text-slate-700 shadow-md">{toast.text}</div>}
 
       {navigationOpen && <button type="button" aria-label="关闭侧栏" onClick={() => closeNavigation(true)} className="absolute inset-0 z-20 bg-slate-900/20 md:hidden" />}
       <aside id="zhixue-navigation" aria-label="学习导航" onKeyDown={(event) => {
@@ -1052,7 +1063,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
 
         <section className="mt-5 min-h-0 flex-1 overflow-y-auto border-t border-[#E0EAF9] pt-5 max-md:min-h-20">
           <h2 className="px-1 text-sm font-semibold text-[#334155]">已上传资料 <span className="ml-0.5 font-medium text-slate-500">({files.length})</span></h2>
-          {!files.length && !uploadState?.pending && <p className="mt-3 px-1 text-xs leading-5 text-slate-500">暂无资料，可上传本学科的 PDF。</p>}
+          {!files.length && !uploadState?.pending && <p className="mt-3 px-1 text-xs leading-5 text-slate-500">{live ? '暂无资料，可上传 PDF 或 DOCX。' : '暂无资料，可上传 PDF、Markdown 或 TXT。'}</p>}
           {documentErrors[subjectId] && <p role="alert" className="mt-3 px-1 text-xs leading-5 text-rose-700">{documentErrors[subjectId]}</p>}
           <ul className="mt-3 space-y-1">
             {files.map((file) => (
