@@ -1,3 +1,32 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+}
+
+@layer components {
+  .zhixue-shell {
+    height: 100%;
+    height: 100vh;
+    height: 100dvh;
+    max-height: var(--zhixue-viewport-height, none);
+  }
+
+  .zhixue-composer {
+    padding-bottom: 0.75rem;
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (min-width: 640px) {
+    .zhixue-composer {
+      padding-bottom: 1.75rem;
+      padding-bottom: calc(1.75rem + env(safe-area-inset-bottom, 0px));
+    }
+  }
+}

@@ -343,16 +343,21 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   useEffect(() => {
     const viewport = window.visualViewport;
     const element = shell.current;
-    if (!viewport) return;
+    const supportsDynamicHeight = window.CSS?.supports('height', '100dvh');
     function fitViewport() {
-      const height = viewport.scale === 1 && viewport.height < window.innerHeight - 1 ? Math.round(viewport.height) + 'px' : '';
-      element.style.setProperty('--zhixue-viewport-height', height);
+      const layoutHeight = window.innerHeight;
+      const visibleHeight = viewport?.scale === 1 ? Math.min(viewport.height, layoutHeight) : layoutHeight;
+      if (visibleHeight > 0 && (!supportsDynamicHeight || visibleHeight < layoutHeight - 1)) {
+        element.style.setProperty('--zhixue-viewport-height', Math.floor(visibleHeight) + 'px');
+      } else {
+        element.style.removeProperty('--zhixue-viewport-height');
+      }
     }
     fitViewport();
-    viewport.addEventListener('resize', fitViewport);
+    viewport?.addEventListener('resize', fitViewport);
     window.addEventListener('resize', fitViewport);
     return () => {
-      viewport.removeEventListener('resize', fitViewport);
+      viewport?.removeEventListener('resize', fitViewport);
       window.removeEventListener('resize', fitViewport);
     };
   }, []);
@@ -969,7 +974,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   }[modal?.kind];
 
   return (
-    <div ref={shell} lang="zh-CN" className="relative flex h-[100dvh] max-h-[var(--zhixue-viewport-height,100dvh)] overflow-hidden bg-gradient-to-br from-[#EEF4FF] via-[#F7FAFF] to-[#FFFFFF] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-[#1E293B] antialiased [font-family:Inter,'Segoe_UI','PingFang_SC','Microsoft_YaHei',sans-serif] selection:bg-blue-100">
+    <div ref={shell} lang="zh-CN" className="zhixue-shell relative flex overflow-hidden bg-gradient-to-br from-[#EEF4FF] via-[#F7FAFF] to-[#FFFFFF] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-[#1E293B] antialiased [font-family:Inter,'Segoe_UI','PingFang_SC','Microsoft_YaHei',sans-serif] selection:bg-blue-100">
       <style>{`
         @keyframes zhixue-reveal { from { opacity: .45; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
         @keyframes zhixue-sheet { from { transform: translateY(100%); } to { transform: translateY(0); } }
@@ -1088,7 +1093,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
         </button>
       </aside>
 
-      <main className="flex w-full min-w-0 flex-1 flex-col">
+      <main className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col">
         <header className="mx-3 flex min-h-[56px] shrink-0 items-center gap-1 border-b border-[#E4EDF8] sm:mx-7 sm:min-h-[67px] sm:gap-2 lg:mx-8">
           <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2.5">
             <button ref={navigationTrigger} type="button" className={`${iconButton} md:hidden`} aria-label="打开侧栏" aria-expanded={navigationOpen} aria-controls="zhixue-navigation" onClick={() => setNavigationOpen(true)}><Menu aria-hidden="true" size={21} /></button>
@@ -1216,7 +1221,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
               </div>
             </section>
 
-            <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-7 sm:pb-[max(1.75rem,env(safe-area-inset-bottom))] lg:px-8">
+            <div className="zhixue-composer mx-auto w-full max-w-3xl shrink-0 px-3 pt-2 sm:px-7 lg:px-8">
               <div role="group" aria-label="学习模式" className="mb-2 flex items-center gap-1.5 overflow-x-auto overscroll-x-contain py-0.5">
                 <span aria-hidden="true" className="shrink-0 pr-0.5 text-xs font-medium text-slate-500">学习模式</span>
                 {Object.entries(tutorModes).map(([id, label]) => (
