@@ -28,7 +28,7 @@ export function readConversations(subjects, stored, includeSamples, session, res
     if (lastConversation?.subjectId === lastSubject) return { items, activeId: lastConversation.id };
     return selectSubjectConversation(items, lastSubject);
   }
-  const current = lastConversation ?? newestConversations(items)[0];
+  const current = lastConversation ?? (includeSamples ? items[0] : newestConversations(items)[0]);
   return current ? { items, activeId: current.id } : selectSubjectConversation(items, subjects[0].id);
 }
 
