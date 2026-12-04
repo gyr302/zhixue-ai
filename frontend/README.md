@@ -17,9 +17,9 @@ To test the production build, run `npm.cmd run build` and `npm.cmd run preview`.
 
 Select **GitHub Actions** as the source in **Settings → Pages**. The workflow builds and deploys on pushes to `main` and can also be run manually from that branch.
 
-PDF.js extracts each PDF page in the browser. Click an uploaded PDF to browse its pages; uploading the same filename again replaces it for the current subject. Uploaded files and extracted pages stay in the current page session. Scanned pages require a text layer from OCR before they can be searched.
+PDF.js extracts each PDF page in the browser. Click an uploaded PDF to browse its pages. Uploading the same filename again replaces it for the current subject. Original local files and extracted pages are saved in this browser's IndexedDB and restored on the same site when you return. Scanned pages require a text layer from OCR before they can be searched.
 
-Use the new conversation button to start a blank chat in the current subject. The first message names the conversation. Chat history, quiz answers, and citation excerpts are saved in this browser. Conversation history also lets you switch subjects or delete a chat.
+Use the new conversation button to start a blank chat in the current subject. The first message names the conversation. The active subject, conversation, learning mode, and unsent draft are restored on the same site in this browser. Conversation history also lets you switch subjects or delete a chat. If the browser blocks storage or runs out of space, the page shows a warning.
 
 The subject menu starts with 数据结构 and 计网. Create, rename, or remove subjects from the menu. Subject settings persist in the browser, and a renamed subject keeps its documents and conversations. History shows the current subject by default and can be switched to all subjects.
 

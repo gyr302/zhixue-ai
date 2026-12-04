@@ -6,11 +6,13 @@ import {
   Clock3, ExternalLink, FileText, Layers, Lightbulb, Menu, MessageCircle,
   MoreHorizontal, Paperclip, PenLine, Plus, Send, Settings, Sparkles, SquarePen, Trash2, UserRound, X,
 } from 'lucide-react';
-import { appendConversationMessages, makeConversation, makeId, newestConversations, readConversations, writeConversations } from './frontend/src/conversations.js';
+import { appendConversationMessages, makeConversation, makeId, newestConversations, selectSubjectConversation } from './frontend/src/conversations.js';
 import { demoAnswer, demoFollowups } from './frontend/src/demo-study.js';
-import { readSubjectCatalog, resolveSubjectId, updateSubjectName, writeSubjectCatalog } from './frontend/src/subjects.js';
+import { readUploadedDocuments, removeSubjectDocuments, saveUploadedDocument } from './frontend/src/document-storage.js';
+import { useStudySession } from './frontend/src/study-session.js';
+import { updateSubjectName } from './frontend/src/subjects.js';
 import { tutorModes, tutorStage } from './frontend/src/prompts/tutorPrompts.js';
-import { makeWeakPoint, readWeakPoints, writeWeakPoints } from './frontend/src/weak-points.js';
+import { makeWeakPoint } from './frontend/src/weak-points.js';
 import {
   chapterNumber, fileNameKey, findLocalReferences, isQuizRequest, pageReference, readApiSettings, requestLocalStudy,
   saveApiSettings, splitFollowups, splitRagQuiz, summarizeWeakPoint, tutorHistory,
@@ -245,6 +247,38 @@ function Quiz({ quiz, selected, onSelect }) {
 }
 
 export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API_BASE_URL } = {}) {
+  const [hydration, setHydration] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    async function hydrate() {
+      try {
+        const entries = await readUploadedDocuments();
+        if (!cancelled) setHydration({ entries, failed: false });
+      } catch {
+        if (!cancelled) setHydration({ entries: [], failed: true });
+      }
+    }
+    async function requestPersistence() {
+      try {
+        await navigator.storage?.persist?.();
+      } catch {
+        // Browsers may decline or restrict persistent storage.
+      }
+    }
+    hydrate();
+    requestPersistence();
+    return () => { cancelled = true; };
+  }, []);
+
+  const isHydrated = hydration !== null;
+  return isHydrated ? <ZhixueWorkspace apiBaseUrl={apiBaseUrl} hydration={hydration} /> : (
+    <div className="zhixue-shell grid place-items-center bg-[#EEF4FF] px-4 text-sm text-slate-600" role="status">
+      正在恢复上次学习记录…
+    </div>
+  );
+}
+
+function ZhixueWorkspace({ apiBaseUrl, hydration }) {
   const [apiSettings, setApiSettings] = useState(readApiSettings);
   const [apiDraft, setApiDraft] = useState(null);
   const [apiError, setApiError] = useState('');
@@ -252,25 +286,31 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const live = !localApi && Boolean(apiBaseUrl?.trim());
   const demo = !live && !localApi;
   const endpoint = apiBaseUrl?.trim().replace(/\/+$/, '') ?? '';
-  const [subjectCatalog, setSubjectCatalog] = useState(() => readSubjectCatalog(defaultSubjects));
+  const {
+    subjectCatalog, conversations, weakPoints, drafts, storageError,
+    setSubjectCatalog, setConversations, setWeakPoints, setConversationDraft,
+  } = useStudySession(defaultSubjects, demo);
   const subjects = subjectCatalog.map(({ id, name, backendName }) => ({
     files: [], sources: [], quizzes: [],
     ...defaultSubjects.find((item) => item.id === id), id, name, backendName: backendName || name,
   }));
-  const [conversations, setConversations] = useState(() => readConversations(subjects, demo, (id) => resolveSubjectId(subjectCatalog, id)));
-  const [weakPoints, setWeakPoints] = useState(() => readWeakPoints(conversations.items, subjects));
-  const [weakPointStorageError, setWeakPointStorageError] = useState(false);
-  const [historyError, setHistoryError] = useState(false);
+  const [documentStorageError, setDocumentStorageError] = useState(hydration.failed);
   const [historyScope, setHistoryScope] = useState('subject');
   const [rename, setRename] = useState(null);
   const [subjectMenuOpen, setSubjectMenuOpen] = useState(false);
   const [subjectDraft, setSubjectDraft] = useState('');
   const [subjectError, setSubjectError] = useState('');
-  const [subjectStorageError, setSubjectStorageError] = useState(false);
   const [view, setView] = useState('chat');
-  const [uploads, setUploads] = useState({});
+  const [uploads, setUploads] = useState(() => {
+    const restored = Object.create(null);
+    const subjectIds = new Set(subjectCatalog.map(({ id }) => id));
+    for (const { subjectId, file, key: _key, ...entry } of hydration.entries) {
+      if (!subjectIds.has(subjectId) || !(file instanceof Blob)) continue;
+      (restored[subjectId] ??= []).push({ ...entry, url: URL.createObjectURL(file) });
+    }
+    return restored;
+  });
   const [notes, setNotes] = useState({});
-  const [draft, setDraft] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
   const [dragging, setDragging] = useState(false);
   const [navigationOpen, setNavigationOpen] = useState(false);
@@ -295,16 +335,17 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   const messageInput = useRef(null);
   const scrollArea = useRef(null);
   const dialog = useRef(null);
-  const objectUrls = useRef(new Set());
+  const objectUrls = useRef(new Set(Object.values(uploads).flat().map(({ url }) => url)));
   const uploadVersions = useRef(new Map());
-  const savedUploads = useRef({});
+  const savedUploads = useRef(uploads);
   const nextId = useRef(0);
   const dragDepth = useRef(0);
-  const scrollOnUpdate = useRef(null);
+  const scrollOnUpdate = useRef(conversations.activeId);
   const requests = useRef(new Set());
 
   const conversation = conversations.items.find((item) => item.id === conversations.activeId);
   const { id: conversationId, subjectId, messages: thread, selection, answers } = conversation;
+  const draft = drafts[conversationId] ?? '';
   const mode = Object.hasOwn(tutorModes, conversation.mode) ? conversation.mode : 'deep';
   const subjectWeakPoints = weakPoints.filter((item) => item.subjectId === subjectId).slice().reverse()
     .sort((left, right) => right.createdAt - left.createdAt);
@@ -328,8 +369,9 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     : referenceMessage?.references ?? (showSample || selection?.initial ? demoReferences : []);
   const citation = selection?.initial ? selection.refId - 1 : 0;
   const chosenSource = references.find((item) => item.refId === selection?.refId) ?? references[0];
-  const source = chosenSource?.documentId && !localFiles.some((file) => file.id === chosenSource.documentId)
-    ? { ...chosenSource, url: null } : chosenSource;
+  const source = chosenSource?.documentId
+    ? { ...chosenSource, url: localFiles.find((file) => file.id === chosenSource.documentId)?.url ?? null }
+    : chosenSource;
   const uploadState = uploadStates[subjectId];
   const initialQuiz = subject.quizzes[0];
   const quizKey = 'initial';
@@ -367,15 +409,6 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   }, [navigationOpen]);
 
   useEffect(() => {
-    try {
-      writeSubjectCatalog(subjectCatalog);
-      setSubjectStorageError(false);
-    } catch {
-      setSubjectStorageError(true);
-    }
-  }, [subjectCatalog]);
-
-  useEffect(() => {
     if (!subjectMenuOpen) return;
     function closeOutside(event) {
       if (!subjectPicker.current?.contains(event.target)) setSubjectMenuOpen(false);
@@ -383,24 +416,6 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     document.addEventListener('pointerdown', closeOutside);
     return () => document.removeEventListener('pointerdown', closeOutside);
   }, [subjectMenuOpen]);
-
-  useEffect(() => {
-    try {
-      writeConversations(conversations);
-      setHistoryError(false);
-    } catch {
-      setHistoryError(true);
-    }
-  }, [conversations]);
-
-  useEffect(() => {
-    try {
-      writeWeakPoints(weakPoints);
-      setWeakPointStorageError(false);
-    } catch {
-      setWeakPointStorageError(true);
-    }
-  }, [weakPoints]);
 
   useEffect(() => {
     if (scrollOnUpdate.current !== conversationId || view !== 'chat' || !scrollArea.current) return;
@@ -450,7 +465,6 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
   }, [toast]);
 
   function resetConversationView() {
-    setDraft('');
     setView('chat');
     closeNavigation();
     setMenuOpen(false);
@@ -527,6 +541,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
       URL.revokeObjectURL(file.url);
     }
     delete savedUploads.current[target];
+    removeSubjectDocuments(target).catch(() => setDocumentStorageError(true));
     const withoutSubject = ({ [target]: _removed, ...other }) => other;
     setUploads(withoutSubject);
     setDocuments(withoutSubject);
@@ -539,10 +554,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     setConversations((current) => {
       const items = current.items.filter((item) => item.subjectId !== target);
       if (items.some((item) => item.id === current.activeId)) return { ...current, items };
-      const latest = newestConversations(items.filter((item) => item.subjectId === nextSubjectId))[0];
-      if (latest) return { items, activeId: latest.id };
-      const blank = makeConversation(nextSubjectId);
-      return { items: [blank, ...items], activeId: blank.id };
+      return selectSubjectConversation(items, nextSubjectId);
     });
     if (target === subjectId) resetConversationView();
     setModal(null);
@@ -602,11 +614,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     setConversations((current) => {
       const items = current.items.filter((item) => item.id !== id);
       if (id !== current.activeId) return { ...current, items };
-      const next = newestConversations(items.filter((item) => item.subjectId === subjectId))[0]
-        ?? newestConversations(items)[0];
-      if (next) return { items, activeId: next.id };
-      const blank = makeConversation(subjectId);
-      return { items: [blank], activeId: blank.id };
+      return selectSubjectConversation(items, subjectId);
     });
     if (id === conversationId) resetConversationView();
     if (rename?.id === id) setRename(null);
@@ -656,7 +664,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
     const turn = { mode, ...(requireQuiz ? {} : { tutorStage: stage }) };
     if (showUser) {
       appendMessages({ user: true, text });
-      setDraft('');
+      if (!followup) setConversationDraft(conversationId, '');
     }
     selectReference(null);
     if (demo) {
@@ -778,9 +786,17 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
       try {
         const textPages = badge === 'pdf' ? await (await import('./frontend/src/pdf-source.js')).readPdfPages(file) : [];
         if (uploadVersions.current.get(versionKey) !== version) continue;
+        const entry = { id: 'upload-' + makeId(), name: file.name, badge, textPages, pages: textPages.length };
+        try {
+          await saveUploadedDocument({ ...entry, subjectId, key, file });
+        } catch {
+          setDocumentStorageError(true);
+          if (uploadVersions.current.get(versionKey) !== version) continue;
+        }
+        if (deletedSubjects.current.has(subjectId)) continue;
         const url = URL.createObjectURL(file);
         objectUrls.current.add(url);
-        const document = { id: 'upload-' + makeId(), name: file.name, badge, url, textPages, pages: textPages.length };
+        const document = { ...entry, url };
         const existing = savedUploads.current[subjectId] ?? [];
         const matches = existing.filter((item) => fileNameKey(item.name) === key);
         for (const old of matches) {
@@ -1048,7 +1064,6 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
               </div>
             </div>
           )}
-          {subjectStorageError && <p role="alert" className="mt-1.5 text-xs text-rose-700">浏览器无法保存学科设置。</p>}
         </div>
 
         <button type="button" aria-haspopup="dialog" onClick={() => setModal({ kind: 'weak-points' })}
@@ -1140,6 +1155,12 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
             )}
           </div>
         </header>
+
+        {(storageError || documentStorageError) && (
+          <p role="alert" className="mx-3 mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 sm:mx-7">
+            浏览器存储受限，部分记录或资料可能无法在重新打开后保留。
+          </p>
+        )}
 
         {view === 'chat' ? (
           <>
@@ -1249,7 +1270,7 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
               }} className={`flex items-center gap-2 rounded-2xl border p-2 shadow-[0_4px_20px_rgba(37,99,235,0.08)] transition focus-within:border-blue-400 sm:gap-3 ${dragging ? 'border-blue-500 bg-blue-50' : 'border-[#C7DAFA] bg-white'}`}>
                 <button type="button" aria-label="添加附件" title="添加附件" onClick={() => fileInput.current.click()} className={iconButton}><Paperclip aria-hidden="true" size={20} /></button>
                 <span aria-hidden="true" className="h-5 w-px shrink-0 bg-[#E7EEF8]" />
-                <input ref={messageInput} aria-label="输入消息" maxLength={demo ? undefined : 4000} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+                <input ref={messageInput} aria-label="输入消息" maxLength={demo ? undefined : 4000} value={draft} onChange={(event) => setConversationDraft(conversationId, event.target.value)} onKeyDown={(event) => {
                   if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
                 }} placeholder="问 AI，或拖拽文件到这里..." className="min-w-0 flex-1 bg-transparent py-2 text-base text-slate-800 outline-none placeholder:text-slate-500" />
                 <button type="submit" aria-label="发送消息" title="发送消息" disabled={!draft.trim() || pending[conversationId]} className="grid size-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-[#4C91FA] to-[#2563EB] text-white shadow-[0_3px_8px_rgba(37,99,235,0.25)] transition enabled:hover:brightness-110 disabled:cursor-default">
@@ -1329,7 +1350,6 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
             {modal.kind === 'weak-points' && (
               <div>
                 <p className="mb-3 text-sm font-medium text-slate-500">{subject.name} · {subjectWeakPoints.length} 条</p>
-                {weakPointStorageError && <p role="alert" className="mb-3 text-sm text-rose-700">浏览器无法保存薄弱点，刷新后可能丢失本次更新。</p>}
                 {subjectWeakPoints.length ? (
                   <ul className="space-y-2">
                     {subjectWeakPoints.map((item) => (
@@ -1345,7 +1365,6 @@ export default function ZhixueAI({ apiBaseUrl = import.meta.env?.VITE_ZHIXUE_API
             )}
             {modal.kind === 'history' && (
               <div>
-                {historyError && <p role="alert" className="mb-3 text-sm text-rose-700">浏览器无法保存对话历史，刷新后可能丢失本次更新。</p>}
                 <div role="group" aria-label="历史范围" className="mb-3 flex gap-2">
                   {[['subject', '当前学科'], ['all', '全部学科']].map(([scope, label]) => (
                     <button key={scope} type="button" aria-pressed={historyScope === scope} onClick={() => { setHistoryScope(scope); setRename(null); }}

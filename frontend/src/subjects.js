@@ -1,6 +1,6 @@
-import { makeId, readStoredConversations } from './conversations.js';
+import { makeId } from './conversations.js';
 
-const storageKey = 'zhixue-ai.subjects.v1';
+export const subjectsStorageKey = 'zhixue-ai.subjects.v1';
 const oldPresetNames = new Set(['高等数学', '考研政治', '四六级英语']);
 const nameKey = (name) => name.normalize('NFKC').trim().toLowerCase();
 
@@ -10,14 +10,7 @@ const hasUploads = (subject) => subject.hasUploads === true
     (typeof file?.id === 'string' && file.id.startsWith('upload-'))
     || (typeof file?.url === 'string' && file.url.startsWith('blob:'))));
 
-export function readSubjectCatalog(defaults) {
-  let stored;
-  try {
-    stored = JSON.parse(localStorage.getItem(storageKey));
-  } catch {
-    stored = null;
-  }
-
+export function readSubjectCatalog(defaults, stored, conversations) {
   if (stored?.version === 2 && Array.isArray(stored.items)) {
     const saved = stored.items.filter((row) => typeof row?.id === 'string' && typeof row.name === 'string' && row.name.trim());
     if (saved.length) return saved;
@@ -25,7 +18,6 @@ export function readSubjectCatalog(defaults) {
 
   const items = defaults.map(({ id, name, backendName }) => ({ id, name, backendName }));
   const entries = Array.isArray(stored) ? stored : stored?.items ?? stored?.subjects;
-  const conversations = readStoredConversations()?.items ?? [];
   const activeSubjects = new Set(conversations.filter((item) => item?.messages?.some?.((message) => message?.user)).map((item) => item.subjectId));
   for (const entry of Array.isArray(entries) ? entries : []) {
     const row = typeof entry === 'string' ? { name: entry } : entry;
@@ -60,7 +52,9 @@ export function updateSubjectName(items, input, id) {
 }
 
 export function writeSubjectCatalog(items) {
-  localStorage.setItem(storageKey, JSON.stringify({ version: 2, items }));
+  const stored = JSON.stringify({ version: 2, items });
+  localStorage.setItem(subjectsStorageKey, stored);
+  return stored;
 }
 
 export function resolveSubjectId(items, id) {
