@@ -15,6 +15,16 @@ export default defineConfig({
   resolve: {
     dedupe: ['react', 'react-dom', 'lucide-react', 'react-markdown', 'remark-gfm'],
   },
+  worker: {
+    format: 'es',
+    plugins: () => [{
+      name: 'preserve-pdf-worker-exports',
+      options(options) {
+        // PDF.js imports the same entry on the main thread when module workers are unavailable.
+        return { ...options, preserveEntrySignatures: 'strict' };
+      },
+    }],
+  },
   server: {
     fs: {
       allow: [
